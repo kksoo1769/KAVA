@@ -1,0 +1,1047 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>KLaVA 데이터 뷰어</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: a sticky header with three tabs; the overview is a summary grid of tiles and bar tables, and the two sample tabs are a filter bar above a paged list of comparison cards. */
+:root {
+  --bg: #f2f5f6;
+  --surface: #ffffff;
+  --raised: #e8eef0;
+  --line: #d4dde1;
+  --line-strong: #b4c2c8;
+  --ink: #132027;
+  --ink-2: #3f5059;
+  --muted: #55666e;
+  --accent: #17607f;
+  --accent-ink: #ffffff;
+  --accent-soft: #dbebf2;
+  --ok: #1f8a3d;
+  --ok-soft: #e0f1e4;
+  --ok-ink: #135b27;
+  --hold: #b56d00;
+  --hold-soft: #fbeed6;
+  --hold-ink: #774600;
+  --bad: #c13a3a;
+  --bad-soft: #f8e0df;
+  --bad-ink: #8a1f1f;
+  --ins: #d3efd9;
+  --ins-ink: #0e4f20;
+  --del: #f8dada;
+  --del-ink: #861d1d;
+  --think: #edf1f7;
+  --tool: #e5f0ee;
+  --box: #d9480f;
+  --tip-bg: #132027;
+  --tip-ink: #f2f5f6;
+  --font-sans: "IBM Plex Sans KR", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --step--1: 12.5px;
+  --step-0: 14.5px;
+  --step-1: 16px;
+  --step-2: 19px;
+  --step-3: 26px;
+  --step-4: 40px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1316; --surface: #141c20; --raised: #1b262b; --line: #273439; --line-strong: #3a4a51;
+    --ink: #e1e9ec; --ink-2: #b5c3c9; --muted: #8a9ba3;
+    --accent: #5fb0d4; --accent-ink: #062130; --accent-soft: #153140;
+    --ok: #46b867; --ok-soft: #15301e; --ok-ink: #93dca8;
+    --hold: #e8a33a; --hold-soft: #382a11; --hold-ink: #f2c67c;
+    --bad: #e06767; --bad-soft: #3c1c1c; --bad-ink: #f3aaa8;
+    --ins: #173a22; --ins-ink: #9fe2b2; --del: #431f1e; --del-ink: #f2a9a6;
+    --think: #19202c; --tool: #13282a; --box: #ff8a4c;
+    --tip-bg: #e1e9ec; --tip-ink: #0d1316;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d1316; --surface: #141c20; --raised: #1b262b; --line: #273439; --line-strong: #3a4a51;
+  --ink: #e1e9ec; --ink-2: #b5c3c9; --muted: #8a9ba3;
+  --accent: #5fb0d4; --accent-ink: #062130; --accent-soft: #153140;
+  --ok: #46b867; --ok-soft: #15301e; --ok-ink: #93dca8;
+  --hold: #e8a33a; --hold-soft: #382a11; --hold-ink: #f2c67c;
+  --bad: #e06767; --bad-soft: #3c1c1c; --bad-ink: #f3aaa8;
+  --ins: #173a22; --ins-ink: #9fe2b2; --del: #431f1e; --del-ink: #f2a9a6;
+  --think: #19202c; --tool: #13282a; --box: #ff8a4c;
+  --tip-bg: #e1e9ec; --tip-ink: #0d1316;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--step-0);
+  line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 48px;
+  -webkit-text-size-adjust: 100%;
+}
+body::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px);
+  z-index: 10; background: var(--bg);
+}
+h1, h2, h3 { text-wrap: balance; margin: 0; line-height: 1.3; }
+h2 { font-size: var(--step-2); font-weight: 600; }
+h3 { font-size: var(--step-1); font-weight: 600; }
+p { margin: 0; }
+a { color: var(--accent); }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); font-size: 0.92em; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.wrap { max-width: 1240px; margin-inline: auto; }
+
+/* header */
+.top {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+}
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding-block: 10px 0; }
+.brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.brand h1 { font-size: var(--step-1); font-weight: 700; letter-spacing: -0.01em; }
+.brand .runs { font-size: var(--step--1); color: var(--muted); overflow-wrap: anywhere; }
+.tabs { display: flex; gap: 2px; margin-left: auto; overflow-x: auto; max-width: 100%; }
+.tab {
+  appearance: none; background: none; border: 0; cursor: pointer;
+  padding: 8px 12px 9px; border-bottom: 2px solid transparent; color: var(--ink-2);
+  font-weight: 500; white-space: nowrap;
+}
+.tab:hover { color: var(--ink); }
+.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tab .count { font-size: var(--step--1); color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+.loadline { width: 100%; font-size: var(--step--1); color: var(--muted); padding-bottom: 6px; display: flex; gap: 8px; align-items: center; min-height: 22px; }
+.loadline.err { color: var(--bad-ink); }
+.spinner { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+main { padding-top: 20px; }
+.view { display: grid; gap: 24px; }
+.section { display: grid; gap: 12px; }
+.section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.prov { font-size: 11.5px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.prov .mono { font-size: 11px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.note { font-size: var(--step--1); color: var(--ink-2); max-width: 72ch; }
+.state { padding: 28px 16px; border: 1px dashed var(--line-strong); border-radius: 4px; color: var(--ink-2); display: flex; gap: 10px; align-items: center; justify-content: center; text-align: center; }
+.state.err { border-color: var(--bad); color: var(--bad-ink); background: var(--bad-soft); }
+
+/* progress block */
+.progress-top { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr); align-items: start; }
+@media (max-width: 820px) { .progress-top { grid-template-columns: 1fr; } }
+.hero-num { font-size: var(--step-4); font-weight: 600; line-height: 1.05; letter-spacing: -0.02em; }
+.hero-sub { color: var(--ink-2); font-size: var(--step-0); }
+.meter { height: 10px; background: var(--accent-soft); border-radius: 2px; overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); min-width: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; display: grid; gap: 2px; background: var(--surface); min-width: 0; }
+.tile .k { font-size: var(--step--1); color: var(--ink-2); display: flex; gap: 6px; align-items: center; }
+.tile .v { font-size: var(--step-3); font-weight: 600; line-height: 1.15; }
+.tile .s { font-size: var(--step--1); color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.ok { background: var(--ok); }
+.dot.hold { background: var(--hold); border-radius: 1px; }
+.dot.acc { background: var(--accent); }
+
+/* tables and bars */
+.tablewrap { overflow-x: auto; min-width: 0; }
+table.t { border-collapse: collapse; width: 100%; font-size: var(--step--1); }
+table.t th, table.t td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.t th { font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+table.t td.n, table.t th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.t td.barcell { width: 38%; min-width: 120px; }
+table.t tr:last-child td { border-bottom: 0; }
+.stack { display: flex; gap: 2px; height: 12px; }
+.stack > span { display: block; height: 100%; }
+.stack > span:last-child { border-radius: 0 3px 3px 0; }
+.stack > .seg-hold { min-width: 2px; }
+.seg-ok { background: var(--ok); }
+.seg-hold { background: var(--hold); }
+.bars { display: grid; gap: 6px; }
+.bar { display: grid; grid-template-columns: minmax(84px, 180px) minmax(0, 1fr); gap: 10px; align-items: center; font-size: var(--step--1); }
+.bar .lab { overflow-wrap: anywhere; line-height: 1.35; color: var(--ink); }
+.bar .lab small { display: block; color: var(--muted); font-size: 11px; }
+.bar .tr { min-width: 0; padding-right: 4.8em; }
+.bar .in { position: relative; height: 16px; }
+.bar .fill { position: absolute; left: 0; top: 2px; height: 12px; background: var(--accent); border-radius: 0 3px 3px 0; min-width: 2px; }
+.bar .fill.hold { background: var(--hold); }
+.bar .val { position: absolute; top: 0; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+.rate .tr { padding-right: 0; display: grid; grid-template-columns: minmax(0, 1fr) 112px; gap: 10px; align-items: center; }
+.rate .track { height: 12px; background: var(--raised); border-radius: 0 3px 3px 0; position: relative; overflow: hidden; }
+.rate .track > span { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 0 3px 3px 0; }
+.rate .val { position: static; line-height: 1.3; text-align: right; }
+.axis { display: grid; grid-template-columns: minmax(84px, 180px) minmax(0, 1fr) 112px; gap: 10px; font-size: 11px; color: var(--muted); }
+.axis .ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .bar { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .axis { grid-template-columns: minmax(0, 1fr) 112px; }
+  .axis > span:first-child { display: none; }
+}
+.group-title { font-size: 11.5px; color: var(--muted); font-weight: 500; letter-spacing: 0.02em; margin-top: 4px; }
+details.more > summary { cursor: pointer; color: var(--accent); font-size: var(--step--1); width: fit-content; }
+details.more[open] > summary { margin-bottom: 8px; }
+
+/* chips */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; height: 22px;
+  border: 1px solid var(--line-strong); border-radius: 3px; font-size: 12px; color: var(--ink-2);
+  background: var(--surface); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.chip.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok-ink); font-weight: 600; }
+.chip.hold { background: var(--hold-soft); border-color: var(--hold); color: var(--hold-ink); font-weight: 600; }
+.chip.bad { background: var(--bad-soft); border-color: var(--bad); color: var(--bad-ink); font-weight: 600; }
+.chip.acc { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
+.chip.code { font-family: var(--font-mono); font-size: 11.5px; }
+.chip .g { font-weight: 700; }
+
+/* filters */
+.filters { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+.field { display: grid; gap: 4px; min-width: 0; }
+.field > span { font-size: 11.5px; color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 3px; overflow: hidden; flex-wrap: wrap; }
+.seg button { appearance: none; border: 0; background: var(--surface); padding: 4px 10px; cursor: pointer; font-size: var(--step--1); border-right: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+select, input[type="search"] {
+  height: 30px; border: 1px solid var(--line-strong); border-radius: 3px; background: var(--surface);
+  padding: 0 8px; font-size: var(--step--1); max-width: 100%; min-width: 0;
+}
+input[type="search"] { width: 16em; }
+.field.grow { flex: 1 1 14em; }
+.field.grow input { width: 100%; }
+.resultline { font-size: var(--step--1); color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; }
+.recipe-info { font-size: var(--step--1); color: var(--ink-2); background: var(--accent-soft); border-radius: 4px; padding: 10px 12px; display: grid; gap: 6px; }
+.recipe-info b { color: var(--ink); }
+
+/* record cards */
+.list { display: grid; gap: 16px; }
+.rec { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; min-width: 0; }
+.rec-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+.rec-id { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.rec-body { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; padding: 14px; }
+@media (max-width: 780px) { .rec-body { grid-template-columns: minmax(0, 1fr); } }
+.media { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.media dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; font-size: 11.5px; }
+.media dt { color: var(--muted); }
+.media dd { margin: 0; overflow-wrap: anywhere; color: var(--ink-2); }
+.thumb { display: block; border: 1px solid var(--line); border-radius: 3px; background: var(--raised); overflow: hidden; max-width: 100%; width: fit-content; }
+.thumb img { display: block; max-width: 100%; height: auto; }
+.noimg { font-size: var(--step--1); color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 3px; padding: 14px; text-align: center; }
+.main-col { display: grid; gap: 14px; min-width: 0; align-content: start; }
+
+/* turn comparison */
+.cmp { border: 1px solid var(--line); border-radius: 3px; min-width: 0; }
+.cmp-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.cmp-row + .cmp-row { border-top: 1px solid var(--line); }
+.cmp-row.head { background: var(--raised); font-size: var(--step--1); font-weight: 600; color: var(--ink-2); }
+.cmp-row.head > div { padding: 6px 12px; }
+.cell { padding: 10px 12px; min-width: 0; display: grid; gap: 6px; align-content: start; }
+.cell + .cell { border-left: 1px solid var(--line); }
+.cmp-row.changed > .cell:first-child { background: color-mix(in srgb, var(--del) 22%, transparent); }
+.cmp-row.changed > .cell:last-child { background: color-mix(in srgb, var(--ins) 22%, transparent); }
+.cmp.single .cmp-row { grid-template-columns: minmax(0, 1fr); }
+.cmp.single .cell + .cell { border-left: 0; }
+.role { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.role b { color: var(--ink-2); font-weight: 600; }
+.txt { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.thinkbox { background: var(--think); border-radius: 3px; padding: 6px 10px; font-size: 13.5px; color: var(--ink-2); display: grid; gap: 2px; }
+.thinkbox .lbl, .toolbox .lbl { font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: 0.02em; }
+.thinkbox.added { outline: 1px solid var(--ok); outline-offset: -1px; }
+.placeholder { font-size: var(--step--1); color: var(--muted); font-style: italic; }
+.gone .txt { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+ins { background: var(--ins); color: var(--ins-ink); text-decoration: none; border-radius: 2px; }
+del { background: var(--del); color: var(--del-ink); text-decoration: line-through; text-decoration-thickness: 1px; border-radius: 2px; }
+.imgtok { display: inline-block; font-family: var(--font-mono); font-size: 11px; line-height: 1.4; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 2px; color: var(--muted); vertical-align: 1px; }
+.fold { appearance: none; width: 100%; border: 0; border-top: 1px solid var(--line); background: var(--raised); color: var(--accent); font-size: var(--step--1); padding: 5px 12px; cursor: pointer; text-align: left; }
+@media (max-width: 640px) {
+  .cmp-row { grid-template-columns: minmax(0, 1fr); }
+  .cell + .cell { border-left: 0; border-top: 1px dashed var(--line); }
+  .cmp-row.head { display: none; }
+  .cell[data-side]::before { content: attr(data-side); font-size: 11px; font-weight: 600; color: var(--muted); }
+}
+
+/* verdicts */
+.verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+.verdict { border: 1px solid var(--line); border-radius: 3px; padding: 10px 12px; display: grid; gap: 6px; align-content: start; min-width: 0; font-size: 13.5px; }
+.verdict h4 { margin: 0; font-size: var(--step--1); font-weight: 600; color: var(--ink-2); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.verdict ul { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.verdict li { word-break: keep-all; overflow-wrap: anywhere; }
+.verdict.hold { border-color: var(--hold); background: color-mix(in srgb, var(--hold-soft) 55%, transparent); }
+.linkbtn { appearance: none; border: 0; background: none; color: var(--accent); padding: 0; cursor: pointer; font-size: var(--step--1); width: fit-content; }
+.pager { display: flex; justify-content: center; padding: 8px 0; }
+.btn { appearance: none; border: 1px solid var(--accent); background: var(--surface); color: var(--accent); padding: 6px 16px; border-radius: 3px; cursor: pointer; font-weight: 500; }
+.btn:hover { background: var(--accent-soft); }
+
+/* synthesis timeline */
+.inimgs { display: grid; gap: 8px; }
+.inimg { margin: 0; display: grid; gap: 3px; }
+.inimg figcaption { font-size: 11px; color: var(--muted); }
+.frame { position: relative; display: block; line-height: 0; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; background: var(--raised); }
+.frame img { display: block; width: 100%; height: auto; }
+.bbox { position: absolute; border: 2px solid var(--box); box-shadow: 0 0 0 1px rgba(255,255,255,0.7); }
+.bbox b { position: absolute; left: -2px; top: -2px; background: var(--box); color: #fff; font: 600 10px/14px var(--font-mono); padding: 0 4px; }
+.tl { display: grid; gap: 8px; }
+.step { display: grid; gap: 4px; min-width: 0; }
+.step > .k { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.step.q > .txt { font-weight: 500; }
+.step.ans { border: 1px solid var(--line-strong); border-radius: 3px; padding: 8px 12px; }
+.step.ans.final { border-color: var(--accent); }
+.step.ans.final > .k { color: var(--accent); }
+.toolbox { background: var(--tool); border-radius: 3px; padding: 8px 10px; display: grid; gap: 6px; min-width: 0; font-size: 13.5px; }
+.toolbox .say { color: var(--ink-2); font-size: var(--step--1); }
+.code { font-family: var(--font-mono); font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; max-width: 100%; }
+.obs { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; min-width: 0; }
+.obs .frame { width: fit-content; max-width: min(100%, 220px); flex: none; }
+.obs .frame img { width: auto; max-width: 100%; max-height: 240px; }
+.obs-meta { font-size: var(--step--1); color: var(--ink-2); min-width: 0; flex: 1 1 12em; display: grid; gap: 2px; }
+.results { margin: 0; padding-left: 1.1em; display: grid; gap: 6px; font-size: var(--step--1); }
+.results .u { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
+footer.foot { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); display: grid; gap: 4px; overflow-wrap: anywhere; }
+
+.tip { position: fixed; z-index: 60; background: var(--tip-bg); color: var(--tip-ink); font-size: 12px; line-height: 1.45; padding: 6px 9px; border-radius: 3px; max-width: min(300px, calc(100vw - 32px)); pointer-events: none; white-space: pre-line; }
+[data-tip] { cursor: default; }
+.hoverable:hover .fill, .hoverable:hover .track > span, .hoverable:hover .stack > span { filter: brightness(1.12); }
+</style>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <h1>KLaVA 데이터 뷰어</h1>
+      <span class="runs" id="runs">학습 데이터 큐레이션 결과</span>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="보기 전환">
+      <button class="tab" role="tab" id="tab-overview" data-view="overview" aria-selected="true">개요</button>
+      <button class="tab" role="tab" id="tab-review" data-view="review" aria-selected="false">검수 전후 비교<span class="count" id="count-review"></span></button>
+      <button class="tab" role="tab" id="tab-synth" data-view="synth" aria-selected="false">합성 데이터<span class="count" id="count-synth"></span></button>
+    </nav>
+    <div class="loadline" id="loadline" aria-live="polite"><span class="spinner"></span><span>개요 통계를 불러오는 중입니다.</span></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="view" id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="state" id="ov-state"><span class="spinner"></span><span>검수 진행 현황과 합성 구성 통계를 불러오는 중입니다. 잠시 후 이 자리에 개요가 표시됩니다.</span></div>
+  </section>
+  <section class="view" id="view-review" role="tabpanel" aria-labelledby="tab-review" hidden></section>
+  <section class="view" id="view-synth" role="tabpanel" aria-labelledby="tab-synth" hidden></section>
+  <footer class="foot" id="foot"></footer>
+</main>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+(() => {
+"use strict";
+
+/* ------------------------------------------------------------ labels */
+const OP = { unchanged: "통과", think: "think 보강", repair: "수정", exclude: "제외" };
+const OP_ORDER = ["repair", "think", "unchanged", "exclude"];
+const ST = { approved: "승인", held: "보류" };
+const JUDGE = { pass: "통과", repair: "수정", exclude: "제외", think: "think 보강" };
+const REVIEW = { approve: "승인", pass: "통과 확인", revise: "수정 요구", exclude: "제외", reject: "거절" };
+const ROLE = { human: "질문", gpt: "답", caption: "캡션", tool: "도구 관측", system: "시스템" };
+const SRC = {
+  mscoco_ko: "MSCOCO 한국어 캡션", coco: "COCO 지시문", en_replay: "영어 재학습", vg: "Visual Genome",
+  gqa: "GQA", ko_vcot_reasoning: "한국어 시각 추론", ko_cot_reasoning: "한국어 추론",
+  aihub_table_71709: "AI Hub 표 71709", aihub_chart_71706: "AI Hub 차트 71706",
+  aihub_ocr_71730: "AI Hub 다국어 OCR 71730", aihub_korean_gqa_71711: "AI Hub 한국어 GQA 71711",
+  aihub_vizqa_71812: "AI Hub 시각화 QA 71812", text: "텍스트 전용(이미지 없음)", other: "기타", unknown: "미상"
+};
+const RECIPE_GROUP = { visual: "사진·일반 시각", tc: "표·차트", ocr: "장면 글자(OCR)", photo: "사진 속성", text: "텍스트 전용", other: "기타" };
+const TOOLS = ["zoom_in", "calculate", "statistics", "date_calc", "count_text", "convert_unit", "web_search"];
+const imgCount = (n) => (Number(n) === 0 ? "이미지 없음" : `이미지 ${n}장`);
+const PAGE = 12;
+
+/* ------------------------------------------------------------ state */
+const S = {
+  index: null, audit: [], synth: [], images: {},
+  files: { audit: 0, synth: 0 }, done: { audit: 0, synth: 0 }, failed: [],
+  view: "overview",
+  rf: { st: "all", op: "all", src: "all", cat: "all", q: "" },
+  sf: { recipe: "all", src: "all", tool: "all", nimg: "all", q: "" },
+  shown: { review: PAGE, synth: PAGE },
+};
+const store = {
+  get(k) { try { const v = localStorage.getItem("klava-viewer:" + k); return v ? JSON.parse(v) : null; } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem("klava-viewer:" + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
+};
+
+/* ------------------------------------------------------------ helpers */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString("ko-KR"));
+const pct = (a, b, d = 1) => (b ? (100 * a / b).toFixed(d) + "%" : "–");
+const time = (iso) => (iso ? iso.slice(0, 16).replace("T", " ") + " KST" : "–");
+const hm = (iso) => (iso ? iso.slice(11, 16) : "–");
+// Paths are shown relative to the deepest folder shared by the audit run and the synthesis exports (set in boot()).
+let ROOT = "";
+const short = (path) => String(path || "").split(" + ").map((p) => (ROOT && p.startsWith(ROOT) ? p.slice(ROOT.length) : p)).join(" + ");
+function commonRoot(paths) {
+  const parts = paths.filter(Boolean).map((p) => p.split("/"));
+  if (!parts.length) return "";
+  const limit = Math.min(...parts.map((x) => x.length)) - 1;  // keep at least the last component
+  let n = 0;
+  while (n < limit && parts.every((x) => x[n] === parts[0][n])) n++;
+  return n > 1 ? parts[0].slice(0, n).join("/") + "/" : "";
+}
+const srcLabel = (k) => SRC[k] || k;
+const recipeGroup = (id) => { const p = String(id).split("_")[0]; return RECIPE_GROUP[p] ? p : "other"; };
+const prov = (html) => `<p class="prov">출처 · ${html}</p>`;
+
+function statusChip(st) {
+  return st === "approved"
+    ? `<span class="chip ok"><span class="g" aria-hidden="true">✓</span>승인</span>`
+    : `<span class="chip hold"><span class="g" aria-hidden="true">‖</span>보류</span>`;
+}
+function decisionChip(d, map) {
+  if (!d) return `<span class="chip">결정 없음</span>`;
+  const good = ["approve", "pass"].includes(d);
+  const bad = ["exclude", "reject"].includes(d);
+  const cls = good ? "ok" : bad ? "bad" : d === "revise" ? "hold" : "acc";
+  const g = good ? "✓" : bad ? "×" : d === "revise" ? "↻" : "•";
+  return `<span class="chip ${cls}"><span class="g" aria-hidden="true">${g}</span>${esc(map[d] || d)}</span>`;
+}
+function boolChip(v, yes, no) {
+  if (v == null) return "";
+  return v ? `<span class="chip">${esc(yes)} ✓</span>` : `<span class="chip bad">${esc(no)} ×</span>`;
+}
+
+/* ------------------------------------------------------------ word diff */
+const IMG = "\uE000";
+const TOKEN_RE = /\s+|\p{N}+(?:[.,:]\p{N}+)*%?|[\p{L}\p{M}\p{N}_]+|\uE000|[^\s]/gu;
+const tokens = (s) => (String(s || "").replace(/<image>/g, IMG).match(TOKEN_RE) || []);
+function lcsDiff(a, b) {
+  const n = a.length, m = b.length;
+  let p = 0; while (p < n && p < m && a[p] === b[p]) p++;
+  let s = 0; while (s < n - p && s < m - p && a[n - 1 - s] === b[m - 1 - s]) s++;
+  const A = a.slice(p, n - s), B = b.slice(p, m - s), N = A.length, M = B.length;
+  const ops = [];
+  for (let i = 0; i < p; i++) ops.push(["=", a[i]]);
+  if (N * M > 1500000) {
+    A.forEach((t) => ops.push(["-", t])); B.forEach((t) => ops.push(["+", t]));
+  } else {
+    const W = M + 1, L = new Uint16Array((N + 1) * W);
+    for (let i = N - 1; i >= 0; i--) for (let j = M - 1; j >= 0; j--)
+      L[i * W + j] = A[i] === B[j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+    let i = 0, j = 0;
+    while (i < N && j < M) {
+      if (A[i] === B[j]) { ops.push(["=", A[i]]); i++; j++; }
+      else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) { ops.push(["-", A[i]]); i++; }
+      else { ops.push(["+", B[j]]); j++; }
+    }
+    while (i < N) ops.push(["-", A[i++]]);
+    while (j < M) ops.push(["+", B[j++]]);
+  }
+  for (let i = n - s; i < n; i++) ops.push(["=", a[i]]);
+  return ops;
+}
+function tokHtml(t) { return t === IMG ? `<span class="imgtok">image</span>` : esc(t); }
+function plainHtml(s) { return tokens(s).map(tokHtml).join(""); }
+function sideHtml(ops, side) {
+  const mark = side === "L" ? "-" : "+", tag = side === "L" ? "del" : "ins";
+  const seq = ops.filter((o) => o[0] === "=" || o[0] === mark);
+  let out = "", buf = "";
+  const flush = () => { if (buf) { out += `<${tag}>${buf}</${tag}>`; buf = ""; } };
+  for (let i = 0; i < seq.length; i++) {
+    const [op, t] = seq[i];
+    const bridging = op === "=" && /^\s+$/.test(t) && seq[i - 1] && seq[i - 1][0] === mark && seq[i + 1] && seq[i + 1][0] === mark;
+    if (op === mark || bridging) buf += tokHtml(t);
+    else { flush(); out += tokHtml(t); }
+  }
+  flush();
+  return out;
+}
+function diffPair(a, b) {
+  if (a === b) { const h = plainHtml(a); return [h, h, false]; }
+  const ops = lcsDiff(tokens(a), tokens(b));
+  return [sideHtml(ops, "L"), sideHtml(ops, "R"), true];
+}
+
+/* ------------------------------------------------------------ tooltip */
+const tip = $("#tip");
+document.addEventListener("pointerover", (e) => {
+  const el = e.target.closest("[data-tip]");
+  if (!el) { tip.hidden = true; return; }
+  tip.textContent = el.getAttribute("data-tip");
+  tip.hidden = false;
+  placeTip(e);
+});
+document.addEventListener("pointermove", (e) => { if (!tip.hidden) placeTip(e); });
+document.addEventListener("pointerleave", () => { tip.hidden = true; }, true);
+function placeTip(e) {
+  const r = tip.getBoundingClientRect();
+  let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + r.width > window.innerWidth - 8) x = Math.max(8, e.clientX - r.width - 14);
+  if (y + r.height > window.innerHeight - 8) y = Math.max(8, e.clientY - r.height - 14);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+
+/* ------------------------------------------------------------ tabs */
+function setView(v, push = true) {
+  if (!["overview", "review", "synth"].includes(v)) v = "overview";
+  S.view = v;
+  for (const b of document.querySelectorAll(".tab")) b.setAttribute("aria-selected", String(b.dataset.view === v));
+  for (const id of ["overview", "review", "synth"]) $("#view-" + id).hidden = id !== v;
+  if (push) { try { history.replaceState(null, "", "#" + v); } catch (e) { /* ignore */ } store.set("view", v); }
+  if (v === "review") renderReview();
+  if (v === "synth") renderSynth();
+}
+for (const b of document.querySelectorAll(".tab")) b.addEventListener("click", () => { setView(b.dataset.view); window.scrollTo({ top: 0 }); });
+
+/* ------------------------------------------------------------ overview */
+function bar(label, sub, n, max, cls = "", tipText = "") {
+  const w = max ? Math.max(0.3, (100 * n) / max) : 0;
+  return `<div class="bar hoverable"${tipText ? ` data-tip="${esc(tipText)}"` : ""}>
+    <div class="lab">${label}${sub ? `<small>${sub}</small>` : ""}</div>
+    <div class="tr"><div class="in"><span class="fill ${cls}" style="width:${w.toFixed(2)}%"></span><span class="val" style="left:calc(${w.toFixed(2)}% + 6px)">${fmt(n)}</span></div></div></div>`;
+}
+function stackCell(ok, hold, max) {
+  const t = ok + hold, w = max ? (100 * t) / max : 0;
+  const okw = t ? (100 * ok) / t : 0;
+  return `<div class="stack" style="width:${w.toFixed(2)}%">${ok ? `<span class="seg-ok" style="width:${okw.toFixed(2)}%"></span>` : ""}${hold ? `<span class="seg-hold" style="flex:1"></span>` : ""}</div>`;
+}
+
+function renderOverview() {
+  const I = S.index, A = I.audit, Y = I.synth;
+  const rep = A.representative_rows, fin = A.finalized;
+  const auditProv = prov(`<span class="mono">${esc(short(A.run))}/run/inventory.sqlite</span> results 테이블 ${fmt(fin)}행 전수 집계 · 집계 ${esc(time(A.scanned_at))} · 인벤토리 마지막 기록 ${esc(time(A.inventory_mtime))}`);
+  const maxOp = Math.max(...A.by_op.map((o) => o.approved + o.held));
+  const opRows = OP_ORDER.map((op) => A.by_op.find((o) => o.op === op)).filter(Boolean).concat(A.by_op.filter((o) => !OP_ORDER.includes(o.op)));
+  const maxSrc = Math.max(...A.by_source.map((o) => o.approved + o.held));
+  const maxCat = Math.max(1, ...A.held_categories.map((c) => c.n));
+  const opTip = (ops) => Object.entries(ops || {}).map(([k, v]) => `${OP[k] || k} ${fmt(v)}`).join(" · ");
+
+  const batchRows = A.batch_log.map((b) => {
+    const rate = b.attempts ? b.approved / b.attempts : 0;
+    const parts = OP_ORDER.filter((k) => b.ops[k]).map((k) => `${OP[k]} ${fmt(b.ops[k][0])}/${fmt(b.ops[k][1])}`).join("\n");
+    const isRetry = b.batch.startsWith("retry-");
+    return `<div class="bar rate hoverable" data-tip="${esc(`${b.batch}\n커밋 ${time(b.committed_at)}\n승인 ${fmt(b.approved)} / 시도 ${fmt(b.attempts)}\n${parts}`)}">
+      <div class="lab"><span class="mono">${esc(b.batch.length > 18 ? b.batch.slice(0, 14) + "…" : b.batch)}</span>${isRetry ? ` <span class="chip" style="height:18px;font-size:11px">재시도</span>` : ""}<small>${esc(hm(b.committed_at))} 커밋 · ${fmt(b.attempts)}행</small></div>
+      <div class="tr"><span class="track"><span style="width:${(rate * 100).toFixed(2)}%"></span></span><span class="val">${(rate * 100).toFixed(1)}% <span class="muted">(${fmt(b.approved)})</span></span></div></div>`;
+  }).join("");
+  const lastCommit = A.batch_log.length ? A.batch_log[A.batch_log.length - 1].committed_at : null;
+
+  const originRows = A.origin_batches.map((b) => {
+    const t = b.approved + b.held;
+    return `<tr><td class="mono" style="font-size:11.5px">${esc(b.batch)}</td><td>${b.logged ? "이 실행" : "이관"}</td><td class="n">${fmt(b.approved)}</td><td class="n">${fmt(b.held)}</td><td class="n">${pct(b.approved, t)}</td><td class="n">${b.committed_at ? esc(hm(b.committed_at)) : "–"}</td></tr>`;
+  }).join("");
+
+  const recipeGroups = {};
+  for (const r of Y.recipes) (recipeGroups[recipeGroup(r.id)] ||= []).push(r);
+  const maxRecipe = Math.max(...Y.recipes.map((r) => r.n));
+  const recipeHtml = Object.keys(RECIPE_GROUP).filter((g) => recipeGroups[g]).map((g) => {
+    const list = recipeGroups[g], sum = list.reduce((a, r) => a + r.n, 0);
+    return `<div class="group-title">${esc(RECIPE_GROUP[g])} · ${list.length}종 · ${fmt(sum)}행</div>` +
+      list.map((r) => {
+        const meta = I.recipes[r.id] || {};
+        const tools = (meta.required_tools || []).join(", ") || (meta.forbid_tools ? "도구 금지" : "도구 선택");
+        const input = g === "text" ? "텍스트 전용(학생 입력에 이미지 없음)" : `입력 이미지 ${meta.images || 1}장`;
+        return bar(`<span class="mono">${esc(r.id)}</span>`, "", r.n, maxRecipe, "", `${r.id}\n${input} · ${tools}\n${pct(r.n, Y.rows)} · 표본 ${meta.sampled || 0}행`);
+      }).join("");
+  }).join("");
+  const toolsMax = Math.max(1, ...Object.values(Y.tool_calls));
+  const usedRows = Y.rows - (Y.calls_per_row["0"] || 0);
+  const multiImg = (Y.images["2"] || 0) + (Y.images["3"] || 0);
+  const textOnly = Y.images["0"] || 0;
+  const synthProv = prov(`<span class="mono">${esc(short(Y.export))}</span>의 stage2.jsonl·provenance.jsonl ${fmt(Y.rows)}행 전수 집계 · 내보낸 시각 ${esc(time(Y.export_mtime))} · 집계 ${esc(time(Y.read_at))}`);
+
+  $("#view-overview").innerHTML = `
+  <div class="section">
+    <div class="section-head"><h2>검수 진행</h2><span class="note">실행 상태: ${esc(A.runner_status === "running" ? "진행 중" : A.runner_status || "확인 불가")} (runner-status.json 기준)</span></div>
+    <div class="panel">
+      <div class="progress-top">
+        <div style="display:grid;gap:8px">
+          <div class="hero-num">${fmt(fin)}</div>
+          <div class="hero-sub">전체 대표 행 <b class="num">${fmt(rep)}</b>개 가운데 <b>${pct(fin, rep, 2)}</b>를 최종 처리했습니다.</div>
+          <div class="meter" role="img" aria-label="최종 처리 비율 ${pct(fin, rep, 2)}"><span style="width:${(100 * fin / rep).toFixed(3)}%"></span></div>
+          <p class="note">원본 ${fmt(A.total_original_rows)}행은 대표 행 ${fmt(rep)}행과, 평가 그룹에 속해 모델 검수 없이 결정적으로 처분한 ${fmt(A.deterministic_dispositions)}행으로 나뉩니다. 남은 대표 행은 ${fmt(rep - fin)}행입니다.</p>
+        </div>
+        <div class="tiles">
+          <div class="tile"><div class="k"><span class="dot acc"></span>최종 처리</div><div class="v num">${fmt(fin)}</div><div class="s">대표 행의 ${pct(fin, rep, 2)}</div></div>
+          <div class="tile"><div class="k"><span class="dot ok"></span>승인</div><div class="v num">${fmt(A.approved)}</div><div class="s">처리한 행의 ${pct(A.approved, fin)}</div></div>
+          <div class="tile"><div class="k"><span class="dot hold"></span>보류</div><div class="v num">${fmt(A.held)}</div><div class="s">처리한 행의 ${pct(A.held, fin)}</div></div>
+        </div>
+      </div>
+      ${auditProv}
+      <p class="prov">이전 실행에서 이관한 결과(${A.migrated_from.map((m) => `<span class="mono">${esc(m)}</span>`).join(", ") || "없음"})도 같은 인벤토리에 들어 있어 함께 집계했습니다.</p>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h3>작업 종류별 결과</h3>
+      <div class="tablewrap"><table class="t">
+        <thead><tr><th>작업</th><th class="n">승인</th><th class="n">보류</th><th class="n">합계</th><th class="n">승인율</th><th><span class="dot ok"></span> 승인 <span class="dot hold" style="margin-left:6px"></span> 보류</th></tr></thead>
+        <tbody>${opRows.map((o) => `<tr class="hoverable" data-tip="${esc(`${OP[o.op] || o.op} (${o.op})\n승인 ${fmt(o.approved)} · 보류 ${fmt(o.held)}`)}"><td>${esc(OP[o.op] || o.op)} <span class="mono muted">${esc(o.op)}</span></td><td class="n">${fmt(o.approved)}</td><td class="n">${fmt(o.held)}</td><td class="n">${fmt(o.approved + o.held)}</td><td class="n">${pct(o.approved, o.approved + o.held)}</td><td class="barcell">${stackCell(o.approved, o.held, maxOp)}</td></tr>`).join("")}</tbody>
+      </table></div>
+      <p class="note">제외 작업은 행을 학습에서 빼는 결정이므로 승인 없이 모두 보류로 집계됩니다.</p>
+      ${prov(`<span class="mono">results.payload.job.operation</span>과 <span class="mono">status</span> · 집계 ${esc(time(A.scanned_at))}`)}
+    </div>
+    <div class="panel">
+      <h3>보류 사유</h3>
+      <div class="bars">${A.held_categories.map((c) => bar(esc(c.label), "", c.n, maxCat, "hold", `${c.label}\n${opTip(c.ops)}`)).join("")}</div>
+      <p class="note">사유 코드가 여러 개인 행은 위에서부터 먼저 해당하는 분류 하나에만 셉니다. 코드가 없으면 독립 검수의 결정으로 분류합니다.</p>
+      ${prov(`<span class="mono">results.payload.reasons</span>, <span class="mono">independent_review.decision</span> · 보류 ${fmt(A.held)}행 · 집계 ${esc(time(A.scanned_at))}`)}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="section-head"><h3>배치별 승인율</h3><span class="note">현재 실행(<span class="mono">${esc(A.run_name)}</span>)에서 커밋한 배치 ${A.batch_log.length}개, 커밋 시점의 집계입니다.</span></div>
+    <div class="bars">
+      <div class="axis"><span></span><span class="ticks"><span>0%</span><span>50%</span><span>100%</span></span><span></span></div>
+      ${batchRows}
+    </div>
+    <p class="note">재시도 배치는 이전에 보류되었거나 다시 확인하기로 한 행을 대기열에 다시 넣어 처리한 배치입니다. 제외 행은 승인 수에 들어가지 않습니다. 막대에 마우스를 올리면 작업 종류별 승인 수와 시도 수가 보입니다.</p>
+    ${prov(`<span class="mono">${esc(short(A.run))}/run/inventory.sqlite</span> batch_log 테이블 · 마지막 커밋 ${esc(time(lastCommit))}`)}
+    <details class="more"><summary>현재 결과를 만든 배치별 집계 보기 (이관 포함 ${A.origin_batches.length}개)</summary>
+      <div class="tablewrap"><table class="t">
+        <thead><tr><th>배치</th><th>구분</th><th class="n">승인</th><th class="n">보류</th><th class="n">승인율</th><th class="n">커밋</th></tr></thead>
+        <tbody>${originRows}</tbody></table></div>
+      <p class="note" style="margin-top:8px">이 표는 행마다 현재 남아 있는 결과가 어느 배치에서 나왔는지로 셉니다. 재시도에서 다시 처리된 행은 재시도 배치로 옮겨 가므로, 위 그래프의 커밋 시점 수치와 다릅니다.</p>
+      ${prov(`results.id의 배치 접두사 · 집계 ${esc(time(A.scanned_at))}`)}
+    </details>
+  </div>
+
+  <div class="panel">
+    <h3>원천별 결과</h3>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>원천</th><th class="n">승인</th><th class="n">보류</th><th class="n">보류율</th><th></th></tr></thead>
+      <tbody>${A.by_source.map((s) => `<tr><td><span class="mono">${esc(s.src)}</span> <span class="muted">${esc(SRC[s.src] && SRC[s.src] !== s.src ? SRC[s.src] : "")}</span></td><td class="n">${fmt(s.approved)}</td><td class="n">${fmt(s.held)}</td><td class="n">${pct(s.held, s.approved + s.held)}</td><td class="barcell">${stackCell(s.approved, s.held, maxSrc)}</td></tr>`).join("")}</tbody>
+    </table></div>
+    ${prov(`<span class="mono">results.payload.job.sources[0].row.source</span> · 집계 ${esc(time(A.scanned_at))}`)}
+  </div>
+
+  <div class="section">
+    <div class="section-head"><h2>합성 데이터</h2><span class="note">실행 <span class="mono">${esc(Y.run_name)}</span></span></div>
+    <div class="tiles">
+      <div class="tile"><div class="k"><span class="dot ok"></span>합성 행</div><div class="v num">${fmt(Y.rows)}</div><div class="s">${Y.status.approved === Y.rows ? "모두 독립 검수 승인" : "승인 " + fmt(Y.status.approved)}</div></div>
+      <div class="tile"><div class="k"><span class="dot acc"></span>레시피</div><div class="v num">${Y.recipes.length}종</div><div class="s">가장 많은 레시피 ${fmt(Y.recipes[0].n)}행</div></div>
+      <div class="tile"><div class="k"><span class="dot acc"></span>도구 호출</div><div class="v num">${fmt(Object.values(Y.tool_calls).reduce((a, b) => a + b, 0))}회</div><div class="s">도구를 쓴 행 ${fmt(usedRows)}개 (${pct(usedRows, Y.rows)})</div></div>
+      <div class="tile"><div class="k"><span class="dot acc"></span>여러 이미지</div><div class="v num">${fmt(multiImg)}행</div><div class="s">2장 ${fmt(Y.images["2"] || 0)} · 3장 ${fmt(Y.images["3"] || 0)}</div></div>
+      <div class="tile"><div class="k"><span class="dot acc"></span>텍스트 전용</div><div class="v num">${fmt(textOnly)}행</div><div class="s">학생 입력에 이미지가 없는 도구 사용 행 (${pct(textOnly, Y.rows)})</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <h3>레시피별 행 수</h3>
+        <div class="bars">${recipeHtml}</div>
+        ${synthProv}
+      </div>
+      <div style="display:grid;gap:16px;align-content:start">
+        <div class="panel">
+          <h3>도구</h3>
+          <div class="bars">${Object.entries(Y.tool_calls).map(([k, v]) => bar(`<span class="mono">${esc(k)}</span>`, `${fmt(Y.rows_using[k] || 0)}행에서 사용`, v, toolsMax, "", `${k}: 호출 ${fmt(v)}회, 사용 행 ${fmt(Y.rows_using[k] || 0)}개`)).join("")}</div>
+          <div class="group-title">행당 도구 호출 수</div>
+          <div class="bars">${Object.entries(Y.calls_per_row).map(([k, v]) => bar(`${k}회`, "", v, Y.rows, "", `도구 호출 ${k}회인 행 ${fmt(v)}개 (${pct(v, Y.rows)})`)).join("")}</div>
+          <p class="note">확대 관측 이미지 파일은 ${fmt(Y.observation_files)}개입니다. 답을 쓴 gpt 턴 ${fmt(Y.gpt_turns)}개 가운데 ${fmt(Y.think_turns)}개에 think가 있습니다.</p>
+          ${synthProv}
+        </div>
+        <div class="panel">
+          <h3>입력 이미지 수</h3>
+          <div class="bars">${Object.entries(Y.images).map(([k, v]) => bar(k === "0" ? "없음(텍스트 전용)" : `${k}장`, "", v, Y.rows, "", `${imgCount(k)}: ${fmt(v)}행 (${pct(v, Y.rows)})`)).join("")}</div>
+          ${synthProv}
+        </div>
+        <div class="panel">
+          <h3>원천별 구성</h3>
+          <div class="bars">${Y.sources.map((s) => bar(esc(srcLabel(s.src)), `<span class="mono">${esc(s.src)}</span>`, s.n, Y.sources[0].n, "", `${srcLabel(s.src)}: ${fmt(s.n)}행 (${pct(s.n, Y.rows)})`)).join("")}</div>
+          <p class="note">원천은 첫 번째 입력 이미지의 경로로 판정했고, 이미지가 없는 텍스트 전용 행은 <span class="mono">text</span>로 셉니다. 여러 이미지 행 가운데 이미지마다 원천이 다른 행은 ${fmt(Y.mixed_source_rows || 0)}개입니다.</p>
+          ${synthProv}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------ media */
+function imgEl(key, alt, cls = "thumb") {
+  const m = S.images[key];
+  if (!m || m.missing || !m.u) return `<div class="noimg">이미지를 읽지 못했습니다.</div>`;
+  return `<span class="${cls}"><img src="${m.u}" width="${m.tw}" height="${m.th}" alt="${esc(alt)}" loading="lazy" decoding="async"></span>`;
+}
+
+/* ------------------------------------------------------------ review cards */
+function turnCell(t, side, html, thinkHtml, thinkState, cls = "") {
+  if (!t) return `<div class="cell" data-side="${side}"><span class="placeholder">${side === "원본" ? "원본에 없던 턴입니다." : "원본에만 있던 턴입니다."}</span></div>`;
+  const calls = (t.tc || []).map((c) => `<div class="code">${esc(c.n)}(${esc(JSON.stringify(c.a))})</div>`).join("");
+  return `<div class="cell ${cls}" data-side="${side}">
+    <div class="role"><b>${esc(ROLE[t.r] || t.r)}</b>${t.r === "tool" && t.n ? `<span class="mono">${esc(t.n)}</span>` : ""}</div>
+    ${thinkHtml != null ? `<div class="thinkbox${thinkState === "added" ? " added" : ""}"><span class="lbl">think${thinkState === "added" ? " · 추가됨" : thinkState === "removed" ? " · 삭제됨" : ""}</span><div class="txt">${thinkHtml}</div></div>` : ""}
+    ${calls}<div class="txt">${html}</div></div>`;
+}
+function pairRow(a, b, finLabel) {
+  let lv, rv, changed = false, lt = null, rt = null, ls = "", rs = "";
+  if (a && b) {
+    const d = diffPair(a.v, b.v); lv = d[0]; rv = d[1]; changed = d[2];
+    if (a.t && b.t) { const dt = diffPair(a.t, b.t); lt = dt[0]; rt = dt[1]; changed = changed || dt[2]; }
+    else if (b.t) { rt = plainHtml(b.t); rs = "added"; changed = true; }
+    else if (a.t) { lt = plainHtml(a.t); ls = "removed"; changed = true; }
+    if (JSON.stringify(a.tc || null) !== JSON.stringify(b.tc || null)) changed = true;
+  } else {
+    changed = true;
+    if (a) { lv = plainHtml(a.v); lt = a.t ? plainHtml(a.t) : null; }
+    if (b) { rv = plainHtml(b.v); rt = b.t ? plainHtml(b.t) : null; }
+  }
+  const html = `<div class="cmp-row${changed ? " changed" : ""}">${turnCell(a, "원본", lv, lt, ls, b ? "" : "gone")}${turnCell(b, finLabel, rv, rt, rs)}</div>`;
+  return { html, changed };
+}
+function compareHtml(r) {
+  const finLabel = r.finKind === "final" ? (r.st === "held" ? "최종 행 (보류)" : "최종 행") : r.finKind === "draft" ? "보류된 후보" : "후보 없음";
+  if (r.finKind === "none") {
+    const rows = r.orig.map((t) => `<div class="cmp-row">${turnCell(t, "원본", plainHtml(t.v), t.t ? plainHtml(t.t) : null, "")}</div>`).join("");
+    return `<div class="cmp single"><div class="cmp-row head"><div>원본 · 후보 없음: ${r.op === "exclude" ? "제외 판정으로 최종 행을 만들지 않았습니다." : "후보를 만들지 못했습니다."}</div></div>${rows}</div>`;
+  }
+  const rows = r.pairs.map(([i, j]) => pairRow(i == null ? null : r.orig[i], j == null ? null : r.fin[j], finLabel));
+  const changedCount = rows.filter((x) => x.changed).length;
+  let out = "", run = [];
+  const flushRun = () => {
+    if (run.length >= 3 && rows.length > 4) {
+      out += `<button type="button" class="fold" data-fold>변경 없는 턴 ${run.length}개 펼치기</button><div hidden>${run.join("")}</div>`;
+    } else out += run.join("");
+    run = [];
+  };
+  for (const x of rows) { if (!x.changed) run.push(x.html); else { flushRun(); out += x.html; } }
+  flushRun();
+  const summary = changedCount ? `턴 ${rows.length}개 중 ${changedCount}개 변경` : "변경 없음";
+  return `<div class="cmp"><div class="cmp-row head"><div>원본</div><div>${esc(finLabel)} <span class="muted" style="font-weight:400">· ${summary}</span></div></div>${out}</div>`;
+}
+document.addEventListener("click", (e) => {
+  const f = e.target.closest("[data-fold]");
+  if (f) { const box = f.nextElementSibling; box.hidden = !box.hidden; f.textContent = box.hidden ? f.textContent.replace("접기", "펼치기") : f.textContent.replace("펼치기", "접기"); }
+  const m = e.target.closest("[data-more]");
+  if (m) { const ul = m.previousElementSibling; ul.querySelectorAll("li[hidden]").forEach((li) => (li.hidden = false)); m.remove(); }
+});
+function reasonList(list, limit = 3) {
+  if (!list || !list.length) return `<p class="muted" style="font-size:12.5px">기록된 사유가 없습니다.</p>`;
+  return `<ul>${list.map((x, i) => `<li${i >= limit ? " hidden" : ""}>${esc(x)}</li>`).join("")}</ul>${list.length > limit ? `<button type="button" class="linkbtn" data-more>사유 ${list.length - limit}개 더 보기</button>` : ""}`;
+}
+function verdictsHtml(r) {
+  const parts = [];
+  const j = r.judge;
+  parts.push(`<div class="verdict"><h4>원본 검수 판정 ${j ? decisionChip(j.d, JUDGE) : ""}</h4>
+    ${j ? `<div class="prov">${j.model ? `모델 <span class="mono">${esc(j.model)}</span> · ` : ""}${j.imported ? `이관 판정${j.from ? ` (<span class="mono">${esc(j.from)}</span>)` : ""}` : "이 실행의 판정"}</div>${reasonList(j.r)}` : `<p class="muted" style="font-size:12.5px">judgments 테이블에 판정이 없습니다.</p>`}</div>`);
+  const v = r.review;
+  parts.push(`<div class="verdict"><h4>독립 검수 ${v ? decisionChip(v.d, REVIEW) : `<span class="chip">기록 없음</span>`}</h4>
+    ${v ? `<div class="chips">${boolChip(v.grounded, "근거", "근거 부족")}${boolChip(v.objective, "목표 충족", "목표 미충족")}${v.model ? `<span class="prov">모델 <span class="mono">${esc(v.model)}</span></span>` : ""}</div>${reasonList(v.r)}` : `<p class="muted" style="font-size:12.5px">${r.op === "exclude" ? "제외 판정 행은 후보를 만들지 않아 독립 검수를 거치지 않았습니다." : "독립 검수 기록이 없습니다."}</p>`}</div>`);
+  if (r.held) {
+    const reviewSet = new Set((v && v.r) || []);
+    const extra = r.held.text.filter((x) => !reviewSet.has(x));
+    parts.push(`<div class="verdict hold"><h4>보류 사유 <span class="chip hold"><span class="g" aria-hidden="true">‖</span>${esc(S.index.held_labels[r.held.cat] || r.held.cat)}</span></h4>
+      ${r.held.codes.length ? `<div class="chips">${r.held.codes.map((c) => `<span class="chip code">${esc(c)}</span>`).join("")}</div>` : ""}
+      ${extra.length ? reasonList(extra) : `<p class="muted" style="font-size:12.5px">${r.held.codes.length ? "사유 코드 외에 따로 적힌 설명은 없습니다." : "독립 검수 사유와 같습니다."}</p>`}</div>`);
+  }
+  if (r.sup) {
+    parts.push(`<div class="verdict${r.sup.d === "reject" ? " hold" : ""}"><h4>감독 표본 ${decisionChip(r.sup.d, REVIEW)}${r.sup.sev ? `<span class="chip code">${esc(r.sup.sev)}</span>` : ""}</h4>${reasonList(r.sup.r, 2)}</div>`);
+  }
+  return `<div class="verdicts">${parts.join("")}</div>`;
+}
+function auditCard(r) {
+  const tax = r.tax ? Object.entries(r.tax).filter(([k]) => ["task", "dialogue", "language", "visual_type", "difficulty"].includes(k)).map(([, v]) => v).join(" · ") : "";
+  const imgs = r.imgs.length ? r.imgs.map((k, i) => imgEl(k, `표본 이미지 ${i + 1}`)).join("") : `<div class="noimg">이미지가 없는 행입니다.</div>`;
+  return `<article class="rec">
+    <div class="rec-head">
+      <div class="chips">${statusChip(r.st)}<span class="chip acc">${esc(OP[r.op] || r.op)}</span><span class="chip code" title="${esc(srcLabel(r.src))}">${esc(r.src)}</span><span class="chip">stage ${esc(r.stage)}</span>${r.migrated ? `<span class="chip">이관 결과</span>` : ""}</div>
+      <span class="rec-id">${esc(r.rid)}</span>
+    </div>
+    <div class="rec-body">
+      <div class="media">${imgs}
+        <dl>
+          <dt>원본</dt><dd class="mono">${esc(r.manifest)}${r.line != null ? ":" + esc(r.line) : ""}</dd>
+          ${r.origId ? `<dt>원본 id</dt><dd class="mono">${esc(r.origId)}</dd>` : ""}
+          ${r.family ? `<dt>family</dt><dd class="mono">${esc(r.family)}</dd>` : ""}
+          ${tax ? `<dt>분류</dt><dd>${esc(tax)}</dd>` : ""}
+          <dt>배치</dt><dd class="mono">${esc(r.batch)}</dd>
+        </dl>
+      </div>
+      <div class="main-col">${compareHtml(r)}${verdictsHtml(r)}</div>
+    </div>
+  </article>`;
+}
+
+/* ------------------------------------------------------------ search text */
+function auditText(r) {
+  const parts = [r.rid, r.id, r.src, r.op, OP[r.op], r.family, r.origId, r.batch];
+  for (const t of (r.orig || []).concat(r.fin || [])) parts.push(t.v, t.t);
+  for (const x of [r.judge, r.review, r.sup]) if (x) parts.push(...(x.r || []));
+  if (r.held) parts.push(...r.held.codes, ...r.held.text);
+  return parts.filter(Boolean).join("\n").toLowerCase();
+}
+function synthText(r) {
+  const parts = [r.id, r.recipe, r.src, ...(r.used || [])];
+  for (const t of r.turns) { parts.push(t.v, t.t); for (const c of t.tc || []) parts.push(c.n, JSON.stringify(c.a)); if (t.out) parts.push(JSON.stringify(t.out)); }
+  if (r.review) parts.push(...(r.review.r || []));
+  return parts.filter(Boolean).join("\n").toLowerCase();
+}
+const match = (text, q) => q.split(/\s+/).filter(Boolean).every((w) => text.includes(w));
+
+/* ------------------------------------------------------------ review view */
+function segHtml(name, value, options) {
+  return `<div class="seg" role="group" aria-label="${esc(name)}">${options.map(([v, label]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${String(v === value)}">${label}</button>`).join("")}</div>`;
+}
+function countBy(list, fn) { const m = new Map(); for (const x of list) { const k = fn(x); m.set(k, (m.get(k) || 0) + 1); } return m; }
+function loadingState(kind) {
+  const f = S.failed.filter((x) => x.kind === kind);
+  if (f.length) return `<div class="state err">${f.map((x) => `${esc(x.path)}을(를) 불러오지 못했습니다 (${esc(x.reason)}).`).join("<br>")} 빌더를 다시 실행한 뒤 data 폴더와 함께 열어 주세요.</div>`;
+  return `<div class="state"><span class="spinner"></span><span>${S.files[kind] ? `표본 파일 ${S.files[kind]}개 가운데 ${S.done[kind]}개를 불러왔습니다. 나머지를 불러오는 중입니다.` : "표본 파일을 불러오는 중입니다."}</span></div>`;
+}
+
+function renderReview() {
+  const el = $("#view-review");
+  if (!S.index) { el.innerHTML = loadingState("audit"); return; }
+  const all = S.audit;
+  const f = S.rf;
+  const groups = S.index.samples.audit_groups || {};
+  const gsum = (p) => Object.entries(groups).filter(([k]) => k.startsWith(p)).reduce((a, [, v]) => a + v, 0);
+  const intro = `<div class="section-head"><h2>검수 전후 비교</h2><span class="note">표본 ${fmt(S.index.samples.audit)}행: 수정 승인 ${fmt(groups["approved:repair"] || 0)} · think 보강 승인 ${fmt(groups["approved:think"] || 0)} · 통과 승인 ${fmt(groups["approved:unchanged"] || 0)} · 보류 ${fmt(gsum("held:"))}</span></div>
+    <p class="note">표본은 데이터를 갱신할 때마다 새 시드${S.index.builder.audit_seed ? ` (<span class="mono">${esc(S.index.builder.audit_seed)}</span>)` : ""}의 해시 순서로 다시 뽑으며, 승인 표본은 원천마다 최소 몇 행씩 들어가도록 나누었고 보류 표본은 사유 분류마다 고르게 나누었습니다. 왼쪽은 원본 행, 오른쪽은 최종 행이며, <del>지운 부분</del>과 <ins>더한 부분</ins>을 단어 단위로 표시합니다.</p>
+    ${prov(`<span class="mono">${esc(short(S.index.audit.run))}/run/inventory.sqlite</span> results·judgments 테이블 · 생성 ${esc(time(S.index.generated_at))}`)}`;
+  if (!all.length) { el.innerHTML = intro + loadingState("audit"); return; }
+
+  const pre = all.filter((r) => (f.st === "all" || r.st === f.st));
+  const srcCounts = countBy(all, (r) => r.src);
+  const catCounts = countBy(all.filter((r) => r.held), (r) => r.held.cat);
+  const opCounts = countBy(pre, (r) => r.op);
+  const list = all.filter((r) =>
+    (f.st === "all" || r.st === f.st) && (f.op === "all" || r.op === f.op) && (f.src === "all" || r.src === f.src) &&
+    (f.cat === "all" || (r.held && r.held.cat === f.cat)) && (!f.q || match(r._q ||= auditText(r), f.q)));
+  const shown = list.slice(0, S.shown.review);
+  el.innerHTML = `${intro}
+    <div class="filters" id="rf">
+      <div class="field"><span>상태</span>${segHtml("상태", f.st, [["all", "전체"], ["approved", "✓ 승인"], ["held", "‖ 보류"]])}</div>
+      <div class="field"><span>작업 종류</span>${segHtml("작업 종류", f.op, [["all", "전체"], ...OP_ORDER.filter((k) => opCounts.get(k) || f.op === k).map((k) => [k, `${OP[k]} <span class="num">${opCounts.get(k) || 0}</span>`])])}</div>
+      <label class="field"><span>원천</span><select id="rf-src"><option value="all">전체 원천</option>${[...srcCounts].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<option value="${esc(k)}"${f.src === k ? " selected" : ""}>${esc(k)} (${n})</option>`).join("")}</select></label>
+      <label class="field"><span>보류 사유</span><select id="rf-cat"><option value="all">모든 사유</option>${[...catCounts].map(([k, n]) => `<option value="${esc(k)}"${f.cat === k ? " selected" : ""}>${esc(S.index.held_labels[k] || k)} (${n})</option>`).join("")}</select></label>
+      <label class="field grow"><span>텍스트 검색</span><input type="search" id="rf-q" placeholder="질문, 답, 사유, id로 찾기" value="${esc(f.q)}"></label>
+    </div>
+    <div class="resultline"><span>${fmt(list.length)}행이 조건에 맞습니다${list.length > shown.length ? ` · ${fmt(shown.length)}행 표시 중` : ""}.</span>${S.done.audit < S.files.audit ? `<span>표본 파일 ${S.done.audit}/${S.files.audit}개를 불러왔습니다.</span>` : ""}</div>
+    <div class="list">${shown.length ? shown.map(auditCard).join("") : `<div class="state">조건에 맞는 표본이 없습니다. 필터를 줄이거나 검색어를 바꿔 보세요.</div>`}</div>
+    ${list.length > shown.length ? `<div class="pager"><button type="button" class="btn" id="rf-more">${fmt(Math.min(PAGE, list.length - shown.length))}행 더 보기</button></div>` : ""}`;
+  bindFilters("rf", S.rf, renderReview, "review");
+}
+
+function bindFilters(prefix, state, rerender, key) {
+  const box = $("#" + prefix);
+  const segs = box.querySelectorAll(".seg");
+  const segKeys = prefix === "rf" ? ["st", "op"] : ["tool", "nimg"];
+  segs.forEach((seg, i) => seg.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    state[segKeys[i]] = b.dataset.v; S.shown[key] = PAGE; persist(); rerender();
+  }));
+  box.querySelectorAll("select").forEach((s) => s.addEventListener("change", () => {
+    state[s.id.split("-")[1]] = s.value; S.shown[key] = PAGE; persist(); rerender();
+  }));
+  const q = $("#" + prefix + "-q");
+  let timer;
+  q.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.q = q.value.trim().toLowerCase(); S.shown[key] = PAGE; persist(); rerender();
+      const nq = $("#" + prefix + "-q"); nq.focus(); nq.setSelectionRange(nq.value.length, nq.value.length);
+    }, 250);
+  });
+  const more = $("#" + prefix + "-more");
+  if (more) more.addEventListener("click", () => { S.shown[key] += PAGE; const y = window.scrollY; rerender(); window.scrollTo({ top: y }); });
+}
+function persist() { store.set("rf", S.rf); store.set("sf", S.sf); }
+
+/* ------------------------------------------------------------ synth cards */
+function zoomBoxes(r) {
+  const boxes = {}; let n = 0;
+  for (const t of r.turns) for (const c of t.tc || []) {
+    if (c.n === "zoom_in" && c.a && Array.isArray(c.a.bbox)) { n++; (boxes[(c.a.image || 1) - 1] ||= []).push({ n, b: c.a.bbox }); c._n = n; }
+  }
+  return boxes;
+}
+function inputImages(r) {
+  if (!r.imgs.length) return `<div class="noimg">텍스트 전용 행입니다. 학생 입력에 이미지가 없습니다.</div>`;
+  const boxes = zoomBoxes(r);
+  return `<div class="inimgs">${r.imgs.map((k, i) => {
+    const m = S.images[k];
+    if (!m || m.missing || !m.u) return `<div class="noimg">이미지 ${i + 1}을 읽지 못했습니다.</div>`;
+    const ov = (boxes[i] || []).map(({ n, b }) => {
+      const [x1, y1, x2, y2] = b.map(Number);
+      return `<span class="bbox" style="left:${(x1 * 100).toFixed(2)}%;top:${(y1 * 100).toFixed(2)}%;width:${((x2 - x1) * 100).toFixed(2)}%;height:${((y2 - y1) * 100).toFixed(2)}%"><b>${n}</b></span>`;
+    }).join("");
+    return `<figure class="inimg"><span class="frame"><img src="${m.u}" width="${m.tw}" height="${m.th}" alt="입력 이미지 ${i + 1}" loading="lazy" decoding="async">${ov}</span>
+      <figcaption>입력 이미지 ${i + 1}${r.imgs.length > 1 ? `/${r.imgs.length}` : ""} · 원본 ${fmt(m.w)}×${fmt(m.h)}px${(boxes[i] || []).length ? ` · 확대 영역 ${boxes[i].map((x) => x.n).join(", ")}` : ""}</figcaption></figure>`;
+  }).join("")}</div>`;
+}
+function argText(c) {
+  const a = c.a || {};
+  if (c.n === "zoom_in") return `bbox [${(a.bbox || []).join(", ")}]${a.image ? ` · 이미지 ${a.image}` : ""}`;
+  if (c.n === "calculate") return a.expression;
+  if (c.n === "web_search") return a.query;
+  return JSON.stringify(a);
+}
+function obsHtml(t) {
+  const o = t.out || {};
+  if (t.n === "zoom_in") {
+    const m = t.obs && S.images[t.obs];
+    const img = m && m.u ? `<span class="frame"><img src="${m.u}" width="${m.tw}" height="${m.th}" alt="확대 관측 이미지" loading="lazy" decoding="async"></span>` : `<div class="noimg">관측 이미지 없음</div>`;
+    return `<div class="obs">${img}<div class="obs-meta"><span>확대 결과 <span class="num">${fmt(o.width)}×${fmt(o.height)}</span>px</span><span class="mono" style="font-size:11.5px">bbox [${(o.bbox || []).join(", ")}]${o.image ? ` · 이미지 ${o.image}` : ""}</span></div></div>`;
+  }
+  if (t.n === "calculate") return `<div class="code">${esc(o.expression)} = ${esc(o.result)}</div>`;
+  if (t.n === "web_search") {
+    return `<div class="obs-meta"><span>검색어 <span class="mono">${esc(o.query)}</span></span></div><ol class="results">${(o.results || []).map((x) => `<li><b>${esc(x.title)}</b><div class="u">${esc(x.url)}</div><div class="txt">${esc((x.content || "").slice(0, 260))}${(x.content || "").length > 260 ? " …" : ""}</div></li>`).join("")}</ol>`;
+  }
+  return `<div class="code">${esc(t.v || JSON.stringify(o))}</div>`;
+}
+function synthTimeline(r) {
+  const lastAns = (() => { for (let i = r.turns.length - 1; i >= 0; i--) if (r.turns[i].r === "gpt" && !(r.turns[i].tc || []).length) return i; return -1; })();
+  return `<div class="tl">${r.turns.map((t, i) => {
+    if (t.r === "human") return `<div class="step q"><div class="k">질문</div><div class="txt">${plainHtml(t.v)}</div></div>`;
+    if (t.r === "tool") return `<div class="toolbox"><span class="lbl">도구 관측 · <span class="mono">${esc(t.n)}</span></span>${obsHtml(t)}</div>`;
+    if (t.r === "gpt") {
+      const think = t.t ? `<div class="thinkbox"><span class="lbl">think</span><div class="txt">${plainHtml(t.t)}</div></div>` : "";
+      if ((t.tc || []).length) {
+        return `${think}${t.tc.map((c) => `<div class="toolbox"><span class="lbl">도구 호출 · <span class="mono">${esc(c.n)}</span>${c._n ? ` · 확대 영역 ${c._n}` : ""}</span><div class="code">${esc(argText(c))}</div>${t.v ? `<div class="say">${plainHtml(t.v)}</div>` : ""}</div>`).join("")}`;
+      }
+      return `${think}<div class="step ans${i === lastAns ? " final" : ""}"><div class="k">${i === lastAns ? "최종 답" : "답"}</div><div class="txt">${plainHtml(t.v)}</div></div>`;
+    }
+    return `<div class="step"><div class="k">${esc(t.r)}</div><div class="txt">${plainHtml(t.v)}</div></div>`;
+  }).join("")}</div>`;
+}
+function synthCard(r) {
+  const meta = S.index.recipes[r.recipe] || {};
+  const v = r.review || {};
+  const tax = r.tax ? [r.tax.task, r.tax.dialogue, r.tax.language, r.tax.visual_type, r.tax.difficulty].filter(Boolean).join(" · ") : "";
+  return `<article class="rec">
+    <div class="rec-head">
+      <div class="chips">${statusChip("approved")}<span class="chip code acc">${esc(r.recipe)}</span><span class="chip">${esc(RECIPE_GROUP[recipeGroup(r.recipe)])}</span><span class="chip code" title="${esc(srcLabel(r.src))}">${esc(r.src)}</span><span class="chip">${imgCount(r.nimg)}</span>${r.run ? `<span class="chip code" title="${esc(r.run)}">${esc(r.run.split("/").pop())}</span>` : ""}${(r.used || []).map((u) => `<span class="chip code">${esc(u)}</span>`).join("") || `<span class="chip">도구 없음</span>`}</div>
+      <span class="rec-id">${esc(r.id)}</span>
+    </div>
+    <div class="rec-body">
+      <div class="media">${inputImages(r)}
+        <dl>
+          ${tax ? `<dt>분류</dt><dd>${esc(tax)}</dd>` : ""}
+          <dt>제공 도구</dt><dd class="mono">${esc((r.tools || []).join(", ") || "없음")}</dd>
+          <dt>레시피 요구</dt><dd>${esc((meta.required_tools || []).join(", ") || (meta.forbid_tools ? "도구 금지" : "도구 선택"))}</dd>
+          ${r.record ? `<dt>기록</dt><dd class="mono">${esc(r.record)}</dd>` : ""}
+        </dl>
+      </div>
+      <div class="main-col">${synthTimeline(r)}
+        <div class="verdicts"><div class="verdict"><h4>독립 검수 ${decisionChip(v.d, REVIEW)}</h4><div class="chips">${boolChip(v.grounded, "근거", "근거 부족")}${boolChip(v.objective, "목표 충족", "목표 미충족")}</div>${reasonList(v.r, 2)}</div></div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderSynth() {
+  const el = $("#view-synth");
+  if (!S.index) { el.innerHTML = loadingState("synth"); return; }
+  const f = S.sf, all = S.synth, Y = S.index.synth;
+  const intro = `<div class="section-head"><h2>합성 데이터</h2><span class="note">레시피마다 최대 ${S.index.builder.quota.synth_per_recipe}행씩 뽑은 표본 ${fmt(S.index.samples.synth)}행입니다. 전체는 ${fmt(Y.rows)}행입니다${Y.rows_by_run ? ` (${Object.entries(Y.rows_by_run).map(([k, v]) => `${esc(k.split("/").pop())} ${fmt(v)}행`).join(", ")})` : ""}.</span></div>
+    <p class="note">입력 이미지 위의 번호 상자는 zoom_in 호출이 확대한 영역이며, 번호는 대화에서 호출한 순서입니다. 텍스트 전용 레시피(<span class="mono">text_*</span>)는 이미지 없이 질문과 도구 선언만 학생에게 주며, 도구 관측은 호스트가 실제로 실행한 결과입니다.</p>
+    ${prov(`<span class="mono">${esc(short(Y.export))}</span>의 stage2.jsonl, provenance.jsonl, observations · 내보낸 시각 ${esc(time(Y.export_mtime))}`)}`;
+  if (!all.length) { el.innerHTML = intro + loadingState("synth"); return; }
+  const recipeCounts = countBy(all, (r) => r.recipe), srcCounts = countBy(all, (r) => r.src);
+  const list = all.filter((r) =>
+    (f.recipe === "all" || r.recipe === f.recipe) && (f.src === "all" || r.src === f.src) &&
+    (f.tool === "all" || (f.tool === "none" ? !(r.used || []).length : (r.used || []).includes(f.tool))) &&
+    (f.nimg === "all" || String(r.nimg) === f.nimg) && (!f.q || match(r._q ||= synthText(r), f.q)));
+  const shown = list.slice(0, S.shown.synth);
+  const groups = {};
+  for (const [k, n] of recipeCounts) (groups[recipeGroup(k)] ||= []).push([k, n]);
+  const recipeOpts = Object.keys(RECIPE_GROUP).filter((g) => groups[g]).map((g) => `<optgroup label="${esc(RECIPE_GROUP[g])}">${groups[g].sort().map(([k, n]) => `<option value="${esc(k)}"${f.recipe === k ? " selected" : ""}>${esc(k)} (${n})</option>`).join("")}</optgroup>`).join("");
+  const meta = f.recipe !== "all" ? S.index.recipes[f.recipe] : null;
+  el.innerHTML = `${intro}
+    <div class="filters" id="sf">
+      <label class="field"><span>레시피</span><select id="sf-recipe"><option value="all">모든 레시피 (${S.index.samples.synth})</option>${recipeOpts}</select></label>
+      <label class="field"><span>원천</span><select id="sf-src"><option value="all">전체 원천</option>${[...srcCounts].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<option value="${esc(k)}"${f.src === k ? " selected" : ""}>${esc(srcLabel(k))} (${n})</option>`).join("")}</select></label>
+      <div class="field"><span>도구</span>${segHtml("도구", f.tool, [["all", "전체"], ...TOOLS.map((k) => [k, k]), ["none", "도구 없음"]])}</div>
+      <div class="field"><span>입력 이미지</span>${segHtml("입력 이미지", f.nimg, [["all", "전체"], ["0", "없음"], ["1", "1장"], ["2", "2장"], ["3", "3장"]])}</div>
+      <label class="field grow"><span>텍스트 검색</span><input type="search" id="sf-q" placeholder="질문, think, 답, 도구 인자로 찾기" value="${esc(f.q)}"></label>
+    </div>
+    ${meta ? `<div class="recipe-info"><div><b class="mono">${esc(f.recipe)}</b> · 전체 ${fmt(meta.count)}행 중 표본 ${fmt(meta.sampled)}행 · ${recipeGroup(f.recipe) === "text" ? "텍스트 전용" : `입력 이미지 ${meta.images || 1}장`} · ${esc((meta.required_tools || []).join(", ") || (meta.forbid_tools ? "도구 금지" : "도구 선택"))}${meta.weight != null ? ` · 가중치 ${esc(meta.weight)}` : ""}</div><div>${esc(meta.instruction || "")}</div></div>` : ""}
+    <div class="resultline"><span>${fmt(list.length)}행이 조건에 맞습니다${list.length > shown.length ? ` · ${fmt(shown.length)}행 표시 중` : ""}.</span></div>
+    <div class="list">${shown.length ? shown.map(synthCard).join("") : `<div class="state">조건에 맞는 표본이 없습니다. 필터를 줄이거나 검색어를 바꿔 보세요.</div>`}</div>
+    ${list.length > shown.length ? `<div class="pager"><button type="button" class="btn" id="sf-more">${fmt(Math.min(PAGE, list.length - shown.length))}행 더 보기</button></div>` : ""}`;
+  bindFilters("sf", S.sf, renderSynth, "synth");
+}
+
+/* ------------------------------------------------------------ loading */
+function loadline() {
+  const el = $("#loadline");
+  const total = S.files.audit + S.files.synth, done = S.done.audit + S.done.synth;
+  if (S.failed.length) {
+    el.className = "loadline err";
+    el.textContent = `데이터 파일 ${S.failed.length}개를 불러오지 못했습니다: ${S.failed.map((x) => x.path).join(", ")}`;
+    return;
+  }
+  if (!S.index) return;
+  if (done < total) {
+    el.className = "loadline";
+    el.innerHTML = `<span class="spinner"></span><span>표본 파일 ${done}/${total}개를 불러왔습니다. 개요는 바로 볼 수 있습니다.</span>`;
+  } else {
+    el.className = "loadline";
+    el.innerHTML = `<span>데이터 생성 ${esc(time(S.index.generated_at))} · 검수 표본 ${fmt(S.audit.length)}행 · 합성 표본 ${fmt(S.synth.length)}행</span>`;
+  }
+}
+function counts() {
+  $("#count-review").textContent = S.audit.length ? fmt(S.audit.length) : "";
+  $("#count-synth").textContent = S.synth.length ? fmt(S.synth.length) : "";
+}
+async function getJSON(path) {
+  const res = await fetch(path, { cache: "no-cache" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+async function boot() {
+  const saved = { rf: store.get("rf"), sf: store.get("sf") };
+  if (saved.rf) Object.assign(S.rf, saved.rf);
+  if (saved.sf) Object.assign(S.sf, saved.sf);
+  const hash = (location.hash || "").slice(1);
+  setView(["overview", "review", "synth"].includes(hash) ? hash : store.get("view") || "overview", false);
+  try {
+    S.index = await getJSON("data/index.json");
+  } catch (e) {
+    const msg = `data/index.json을 불러오지 못했습니다 (${e.message}). python -m tools.klava_curation.viewer.build로 data 폴더를 만든 뒤, 그 출력 폴더를 웹 서버로 열어 주세요.`;
+    $("#ov-state").className = "state err"; $("#ov-state").textContent = msg;
+    $("#loadline").className = "loadline err"; $("#loadline").textContent = msg;
+    return;
+  }
+  ROOT = commonRoot([S.index.audit.run, ...String(S.index.synth.export || "").split(" + ")]);
+  $("#runs").innerHTML = `검수 <span class="mono">${esc(S.index.audit.run_name)}</span> · 합성 <span class="mono">${esc(S.index.synth.run_name)}</span>`;
+  const files = S.index.files || [];
+  for (const f of files) S.files[f.kind] = (S.files[f.kind] || 0) + 1;
+  renderOverview();
+  renderFoot();
+  loadline();
+  if (S.view !== "overview") setView(S.view, false);
+  await Promise.all(files.map(async (f) => {
+    try {
+      const d = await getJSON(f.path);
+      Object.assign(S.images, d.images || {});
+      const bucket = f.kind === "audit" ? S.audit : S.synth;
+      bucket.push(...d.records);
+      bucket.sort((a, b) => (a.o ?? 0) - (b.o ?? 0));
+      S.done[f.kind]++;
+    } catch (e) {
+      S.failed.push({ path: f.path, kind: f.kind, reason: e.message });
+    }
+    loadline(); counts();
+    if (S.view === "review" && f.kind === "audit") renderReview();
+    if (S.view === "synth" && f.kind === "synth") renderSynth();
+  }));
+}
+function renderFoot() {
+  const I = S.index, b = I.builder;
+  const files = I.files.map((f) => `${f.path} ${(f.bytes / 1e6).toFixed(1)}MB`).join(" · ");
+  $("#foot").innerHTML = `<span>데이터 생성 ${esc(time(I.generated_at))} · 생성기 <span class="mono">${esc(b.script)}</span> · 시드 <span class="mono">${esc(b.seed)}</span>${b.audit_seed ? ` · 검수 표본 시드 <span class="mono">${esc(b.audit_seed)}</span>` : ""}</span>
+    <span>썸네일 긴 변 ${b.thumb_side}px(관측 ${b.obs_side}px), JPEG 품질 ${b.jpeg_quality} · SQLite 읽기 ${b.sql_seconds}초, 표본 payload ${fmt(b.payload_lookups)}건 조회</span>
+    <span>파일: ${esc(files)}</span>`;
+}
+boot();
+})();
+</script>
+
+</body></html>

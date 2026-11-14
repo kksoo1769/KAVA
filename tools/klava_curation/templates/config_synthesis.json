@@ -1,0 +1,909 @@
+{
+ "repo_root": "<BASE>/frozen-runtime",
+ "data_root": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "manifests": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "image_families": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "representative_policy": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "stage_priority": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "tokenizer": "<STUDENT_TOKENIZER>",
+ "label_python": "<PY>",
+ "max_len": 8192,
+ "vision_tokens": 784,
+ "seed": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "writer_effort_policy": "high",
+ "execution_mode": "full",
+ "persistent_workers": true,
+ "failure_policy": "continue",
+ "max_calls": null,
+ "model_seconds": null,
+ "target_days": null,
+ "concurrency": 256,
+ "max_revisions": 2,
+ "approval_registry": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "model_registry": "<MODEL_REGISTRY_PATH>",
+ "supervision_initial_batches": 3,
+ "supervision_initial_sample": 16,
+ "supervision_sample": 8,
+ "supervision_window": 40,
+ "supervision_min_samples": 20,
+ "supervision_max_reject_rate": 0.15,
+ "retrospective_every": 5,
+ "audit_instruction": "<THIS_RUN_INSTRUCTION_FOR_DIAGNOSIS>",
+ "full_synthesis": true,
+ "synthesis_only": true,
+ "batch_size": "<COPY_FROM_SOURCE_RUN_CONFIG>",
+ "new_image_limit": 128,
+ "evaluation_index": "<STATE_DIR>/eval-index.sqlite",
+ "tavily_credit_limit": 999,
+ "retrospective_min_multiplier": 0.25,
+ "retrospective_max_multiplier": 4.0,
+ "retrospective_min_source_keep": 0.25,
+ "improvement_trials": true,
+ "annotation_index_dir": "<STATE_DIR>",
+ "full_selection": {
+  "basis": "explicit_user_request",
+  "user_instruction": "<USER_WORDS>",
+  "objective": "<OBJECTIVE_FROM_USER_ANSWERS>",
+  "require_think": "<USER_DECISION>",
+  "source_roots": "<USER_DECISION>",
+  "stage": 2,
+  "include_split_folders": "<USER_DECISION>",
+  "reuse_trained_images": "<USER_DECISION>"
+ },
+ "required_tool_adapters": "<USER_DECISION>",
+ "tool_services": {
+  "web_search_trace": {
+   "credential_env": "TAVILY_API_KEY",
+   "verification_file": "<BASE>/search-check/service-verification.json"
+  }
+ },
+ "tavily_budget_path": "<TAVILY_LEDGER_PATH>",
+ "memory_path": "<MEMORY_PATH>",
+ "prior_synthesis_runs": "<PRIOR_SYNTHESIS_RUNS>",
+ "evaluation_report": "<EVALUATION_REPORT>",
+ "synthesis_recipes": [
+  {
+   "id": "visual_grounded_direct",
+   "weight": 10,
+   "instruction": "원본에서 명확하게 보이는 문자·물체·속성·위치·도표 요소를 근거로, 둘 이상의 관측을 연결해 답하는 질문을 만들고 도구 없이 답한다. 이미지 종류에 맞춰 판독·속성·관계·조건 비교를 선택한다. 외부 지식, 읽을 수 없는 글자, 보이지 않는 의도나 인과를 정답으로 쓰지 않는다. 단순한 질문은 풀이도 간결하게 쓴다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": []
+  },
+  {
+   "id": "visual_detail_zoom",
+   "weight": 5,
+   "instruction": "원본만으로 확인하기 어려운 작은 글자·물체·도표 요소를 확인하는 과제를 만든다. 필요한 맥락과 대상이 함께 담기는 bbox로 zoom_in을 실제 호출하고, 반환된 확대본을 본 뒤 판독·속성·공간 관계를 근거로 답한다. 외부 검색은 사용하지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [],
+   "reuse_conflicts": [
+    "transcribe"
+   ]
+  },
+  {
+   "id": "visual_tool_choice",
+   "weight": 5,
+   "instruction": "이미지에 맞는 판독·시각 관계·조건 비교 질문을 만들고 필요한 도구를 스스로 선택한다. 명확하면 직접 답하고, 미세한 근거가 필요하면 zoom_in, 이미지에서 읽은 값의 산술이 필요하면 calculate를 사용한다. 이 과제는 외부 검색 없이 이미지와 실제 도구 관측으로 답한다. photo_objects의 정확한 개수는 object_counts가 있는 COCO에 한하며 GQA·VG에서는 개수를 단정하지 않는다. 도구를 썼다면 실제 결과를 본 뒤 답하고 선택 이유를 간결하게 풀이한다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": []
+  },
+  {
+   "id": "tc_structure_direct",
+   "weight": 5,
+   "instruction": "원본에서 확실히 읽히는 표의 행·열 또는 차트의 계열·축·단위·범례를 마크다운 표로 정리하고 항목 사이 관계를 설명한다. 도구 없이 답하며 판독 불가 칸은 그 사실을 밝힌다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_structure_zoom",
+   "weight": 10,
+   "instruction": "작은 글씨로 정리가 어려운 표·차트에서 확대 영역 하나(원본 면적의 70% 이하)에 들어오는 행·열 블록을 골라, 그 블록을 행·열 제목·단위·범례와 함께 zoom_in으로 확대한 뒤, 실제 확대본을 읽어 그 블록을 마크다운 표로 구조화하고 구조상 의미를 설명한다. 질문은 그 블록만 대상으로 하며 표 전체를 옮기라고 요구하지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "min_turns": 1,
+   "truth_filter": null
+  },
+  {
+   "id": "tc_visual_reasoning",
+   "weight": 5,
+   "instruction": "표·차트의 여러 항목을 연결해야 답할 수 있는 순위·추세·조건 만족·단위와 범례 해석 질문을 만든다. 읽을 수 있는 시각 근거로 도구 없이 답한다. 차트의 값이 인쇄되지 않았으면 눈금으로 판단 가능한 범위에서 추정임을 밝히고 정밀한 수치를 지어내지 않는다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_zoom_calc",
+   "weight": 15,
+   "instruction": "표·차트에서 합계·차이·비율·증감률 등 의미 있는 집계 질문을 만든다. zoom_in으로 필요한 값과 제목·단위를 읽고 그 관측을 본 뒤 calculate로 계산한다. 실제 계산 결과를 보고 단위와 반올림을 밝혀 답한다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "required_tools": [
+    "zoom_in",
+    "calculate"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_calc",
+   "weight": 10,
+   "instruction": "원본에서 확실히 읽히는 값들에 대해 합계·차이·비율·증감률 등을 묻고 calculate를 실제 실행하여 결과에 근거해 답한다. 임의의 상수나 이미지에 없는 수치로 문제를 꾸미지 않는다.",
+   "required_tools": [
+    "calculate"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_web_lookup",
+   "weight": 5,
+   "instruction": "이미지에서 명확히 확인한 통계명·기관·지역·용어의 정의나 공개 배경처럼 외부 확인이 실제 필요한 질문을 만든다. web_search를 실제 실행해 결과를 본 뒤 출처 URL과 함께 답한다. 이미지 근거와 외부 검색 근거를 구분하며 검색 결과를 보지 않고 후속 답을 작성하지 않는다.",
+   "required_tools": [
+    "web_search"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_compare_pair",
+   "weight": 9,
+   "instruction": "두 표·차트 이미지에서 각각 확실히 읽히는 값·추세·구성을 함께 써야 답할 수 있는 질문을 만든다. 두 이미지는 주제가 달라도 되며, 그때는 억지로 연결하지 말고 각 이미지의 값이나 특징을 비교·선택·정리하는 질문을 만든다(예: 두 차트 가운데 최댓값이 더 큰 쪽, 각 표에서 가장 큰 항목). 각 근거가 첫 번째·두 번째 이미지 중 어디에서 왔는지 밝히고, 단위·시점·범주가 다르면 그 차이를 밝힌다. 작은 글씨는 image 번호를 지정해 zoom_in을 최대 한 번, 산술은 calculate를 선택할 수 있다. 외부 검색은 사용하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 2,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "tc_compare_triple",
+   "weight": 8,
+   "instruction": "세 표·차트 이미지에서 각각 확실히 읽히는 값·추세·구성·조건을 함께 써야 답하는 질문을 만든다. 세 이미지는 주제가 달라도 되며, 그때는 연관성을 지어내지 말고 각 이미지의 값이나 특징을 비교·선택·정리한다. 세 이미지가 모두 결론에 기여해야 하며 각 근거의 이미지 번호를 밝히고, 단위·시점·범주가 다르면 그 차이를 밝힌다. 입력 세 장으로 이미지 한도가 차므로 zoom_in을 사용하지 않는다. 원본에서 명확히 읽히는 근거만 쓰고 필요한 산술에는 calculate를 사용한다. 외부 검색은 사용하지 않는다.",
+   "writer_notes": [
+    "세 원본에서 확인한 항목, 집계 대상, 단위와 시점을 이미지 번호별로 대응시켜 최종 답에 구체적으로 밝혀라. 같은 백분율이라도 집계 대상이 다르면 같은 지표로 해석하지 말고 독립된 수치의 크기를 대비한다고 한정하라. 원본에 없는 시점이나 범주는 보충하지 마라."
+   ],
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 3,
+   "kinds": [
+    "table",
+    "chart"
+   ]
+  },
+  {
+   "id": "ocr_transcribe",
+   "weight": 10,
+   "instruction": "이미지의 표지·문서·자막 등 글자를 영역별·읽는 순서대로 구조화하여 옮기는 과제를 만든다. 도구 없이 원본에서 확실히 읽히는 글자만 쓰고 판독 불가 부분은 구분한다. 번호·전화·시각·날짜·코드는 실제 글자 표기를 보존한다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "reuse_conflicts": [
+    "transcribe"
+   ]
+  },
+  {
+   "id": "ocr_visual_reasoning",
+   "weight": 10,
+   "instruction": "이미지에 실제 적힌 안내·조건·위치·운영 정보 중 둘 이상을 연결해 답하는 질문을 만든다. 글자와 배치에 근거해 도구 없이 답하며 외부의 규칙·숨은 의도·인과를 지어내지 않는다. 글자가 불명확하면 한계를 밝힌다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ]
+  },
+  {
+   "id": "ocr_zoom_read",
+   "weight": 20,
+   "instruction": "작은 안내 문구·번호·시간 등 실제 글자를 확인하는 질문을 만들고 대상과 맥락을 담아 zoom_in을 실행한다. 확대본을 본 뒤 원문 글자와 숫자 묶음의 표기를 유지하여 답하고 읽히지 않는 부분은 추정하지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "reuse_conflicts": [
+    "transcribe"
+   ]
+  },
+  {
+   "id": "ocr_zoom_calc",
+   "weight": 5,
+   "instruction": "가격·금액·수량처럼 이미지에 명확한 산술 근거가 있는 경우만 의미 있는 계산 질문을 만든다. zoom_in으로 실제 글자를 확인한 뒤 calculate를 실행해 결과에 근거해 답한다. 날짜·전화·코드의 일부 숫자를 임의의 계산 재료로 쓰지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "required_tools": [
+    "zoom_in",
+    "calculate"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "truth_filter": "numeric_scene_text"
+  },
+  {
+   "id": "ocr_web_lookup",
+   "weight": 5,
+   "instruction": "이미지에서 명확히 확인되는 기관명·공공 안내 용어 등에서 실제 외부 정의나 배경 확인이 필요한 질문을 만든다. web_search의 실제 결과를 본 뒤 출처 URL과 함께 답하고, 이미지 글자와 검색 정보를 구분한다. 모호한 글자를 검색 결과로 임의 확정하지 않는다.",
+   "required_tools": [
+    "web_search"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ]
+  },
+  {
+   "id": "ocr_compare_pair",
+   "weight": 12,
+   "instruction": "두 이미지의 글자·안내·조건을 함께 써야 답하는 질문을 만든다. 두 이미지는 서로 다른 장소나 문서여도 되며, 그때는 연관성을 지어내지 말고 각 이미지에 적힌 정보를 비교·선택·정리한다(예: 두 안내문의 운영 시간 비교, 조건에 맞는 쪽 고르기). 두 장이 모두 답에 기여해야 하며 각 근거의 이미지 번호와 원문 표기를 보존한다. 작은 글자는 zoom_in을 최대 한 번 선택할 수 있고 필요한 산술에만 calculate를 쓴다. 외부 검색은 사용하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 2,
+   "kinds": [
+    "scene_text"
+   ]
+  },
+  {
+   "id": "ocr_compare_triple",
+   "weight": 10,
+   "instruction": "세 이미지의 안내 문구·조건·위치 정보를 함께 써야 답하는 질문을 만든다. 세 이미지는 서로 무관해도 되며, 그때는 연관성을 지어내지 말고 각 이미지에 적힌 정보를 비교·선택·정리한다. 세 이미지 각각의 글자가 결론에 기여하게 하고 이미지 번호와 원문 표기를 보존한다. zoom_in 없이 명확히 읽히는 글자만 쓰며 필요한 산술에는 calculate를 선택할 수 있다. 외부 검색은 사용하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 3,
+   "kinds": [
+    "scene_text"
+   ],
+   "reuse_conflicts": [
+    "transcribe"
+   ]
+  },
+  {
+   "id": "photo_attribute_reasoning",
+   "weight": 15,
+   "instruction": "물체의 종류·색·속성·행동·영역 설명 중 실제 보이는 둘 이상의 근거를 연결해 답하는 질문을 만든다. 도구 없이 답한다. 숨은 의도·사건 원인·보이지 않는 세부는 단정하지 않고 GQA·VG의 중복 상자에서 정확한 개수를 추론하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ]
+  },
+  {
+   "id": "photo_spatial_reasoning",
+   "weight": 15,
+   "instruction": "물체 사이 왼쪽·오른쪽·위·아래·앞·뒤 등 명확하게 확인되는 공간 관계와 속성 조건을 결합해 대상을 찾거나 관계를 설명하는 질문을 만든다. 도구 없이 관측 가능한 근거만 연결해 답하고 가림이나 시점 때문에 불확실한 관계는 밝힌다. GQA·VG에서는 정확한 개수를 묻지 않는다.",
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ]
+  },
+  {
+   "id": "photo_detail_zoom",
+   "weight": 15,
+   "instruction": "host_ground_truth의 objects 가운데 원본에서 작게 보이거나 멀리 있어 세부가 잘 보이지 않는 대상을 골라, 그 대상의 색·상태·들고 있는 물건·적힌 글자처럼 확대해야 확인되는 세부를 묻는 질문을 만든다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다. 확대본에서 실제로 보이는 내용만으로 답하고, 확대해도 보이지 않는 세부는 단정하지 않는다.",
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "truth_filter": "small_object"
+  },
+  {
+   "id": "photo_web_lookup",
+   "weight": 5,
+   "instruction": "사진에서 명확히 식별되는 대상이나 표지의 공개 정의·특성을 외부 확인해야 답하는 질문을 만든다. 식별 자체를 검색 추측으로 대신하지 않고 web_search의 실제 결과를 본 뒤 출처 URL과 사진에서 확인한 근거를 구분하여 답한다.",
+   "required_tools": [
+    "web_search"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ]
+  },
+  {
+   "id": "photo_compare_pair",
+   "weight": 8,
+   "instruction": "두 사진의 물체 속성·공간 관계·장면 구성을 함께 써야 답하는 질문을 만든다. 두 사진은 장면이 서로 달라도 되며, 그때는 공통 주제를 지어내지 말고 각 사진에서 보이는 사실을 비교·선택·정리한다(예: 두 사진 가운데 사람이 있는 쪽, 각 사진의 주된 물체). 두 사진 모두 결론에 기여해야 한다. 필요한 미세 근거에는 zoom_in을 최대 한 번 선택할 수 있다. 정확한 개수와 그 산술은 두 이미지 모두 COCO object_counts로 확인될 때만 쓰고 GQA·VG에서는 개수를 단정하지 않는다. 외부 검색은 사용하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 2,
+   "kinds": [
+    "photo_objects"
+   ]
+  },
+  {
+   "id": "photo_compare_triple",
+   "weight": 8,
+   "instruction": "세 사진의 물체 속성·공간 관계·장면 구성을 연결해 공통점·차이·조건에 맞는 사진을 판단하는 질문을 만든다. 세 사진은 장면이 서로 달라도 되며, 그때는 공통 주제를 지어내지 않는다. 세 사진 각각이 결론에 기여해야 하며 시각 근거의 이미지 번호를 밝힌다. zoom_in을 사용하지 않는다. 정확한 개수와 그 산술은 세 장 모두 COCO object_counts로 확인되는 경우에만 쓰고 GQA·VG에서는 개수를 단정하지 않는다. 외부 검색은 사용하지 않는다.",
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 3,
+   "kinds": [
+    "photo_objects"
+   ]
+  },
+  {
+   "id": "visual_unanswerable_abstain",
+   "weight": 6,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "이미지만으로는 확인할 수 없는 정보(보이지 않거나 가려진 대상, 읽을 수 없는 글자, 촬영 시점·장소·인물 신원처럼 이미지 밖의 사실)를 묻는 자연스러운 질문을 만든다. 답에서는 이미지에서 확인되는 관련 근거와 확인할 수 없는 부분을 구분하고, 확인할 수 없다는 사실과 그 이유를 밝힌다. 실제로 보이는 정보를 없다고 하거나 추측을 사실처럼 쓰지 않는다."
+  },
+  {
+   "id": "visual_false_premise",
+   "weight": 5,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "이미지와 어긋나는 전제를 자연스럽게 담은 질문을 만든다. 전제는 숫자가 아니라 대상의 존재·색·위치·글자 내용으로 만들고, host_ground_truth가 있으면 그 주석과 분명히 어긋나는 전제만 쓴다. 답에서는 먼저 전제가 이미지와 다르다는 점을 근거와 함께 바로잡고, 그다음 실제로 확인되는 내용으로 질문의 의도에 답한다."
+  },
+  {
+   "id": "visual_detailed_description",
+   "weight": 5,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "이미지를 자세히 설명해 달라는 질문을 만들고, 장면의 전체 구성, 주요 대상의 위치·속성·관계, 이미지에 적힌 글자(원문 표기 인용)를 한국어 문단으로 설명한다. 보이는 사실과 추정을 구분하고, 추정에는 근거를 붙인다. 이미지 한 장 기준 답은 약 250~400자로 쓰고 같은 내용을 반복하지 않는다.",
+   "reuse_conflicts": [
+    "describe",
+    "caption"
+   ]
+  },
+  {
+   "id": "visual_multi_turn",
+   "weight": 13,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "사용자와 assistant가 2~3번 주고받는 대화를 만든다. 첫 질문은 이미지의 핵심을 묻고, 후속 질문은 앞의 답을 이어받아 세부 판독·비교·조건 확인으로 심화한다. 모든 답은 이미지 근거에 기대며, 앞의 답과 모순되지 않게 쓴다. think는 마지막 assistant 턴에만 쓰고, 전체 길이는 질문·답·think를 합쳐 약 2,000토큰 이내로 유지한다.",
+   "min_turns": 2
+  },
+  {
+   "id": "pair_multi_turn",
+   "weight": 5,
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 2,
+   "kinds": [],
+   "instruction": "입력 이미지 두 장으로 사용자와 assistant가 2~3번 주고받는 대화를 만든다. 앞 턴에서는 한 이미지씩 확인되는 사실을 묻고 짧게 답하며, 마지막 질문은 앞의 답을 이어받아 두 이미지에서 확인한 사실을 함께 써야 답할 수 있게 만든다(비교, 조건에 맞는 이미지 고르기, 나란히 정리하기). 두 이미지가 서로 무관하면 연관성을 지어내지 말고 각 이미지의 사실을 그대로 비교한다. 후속 질문은 앞 대화를 자연스럽게 이어받는다. 도구 없이 답한다.",
+   "min_turns": 2
+  },
+  {
+   "id": "triple_multi_turn",
+   "weight": 3,
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 3,
+   "kinds": [],
+   "instruction": "입력 이미지 세 장으로 사용자와 assistant가 2~3번 주고받는 대화를 만든다. 앞 턴에서 이미지 한두 장의 사실을 묻고 짧게 답한 뒤, 마지막 질문은 세 이미지 모두에서 확인한 사실을 함께 써야 답할 수 있게 만든다. 세 이미지가 서로 무관하면 연관성을 지어내지 않는다. 도구 없이 답하며 각 답은 간결하게 쓴다.",
+   "min_turns": 2
+  },
+  {
+   "id": "zoom_followup_multi_turn",
+   "weight": 6,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [],
+   "instruction": "사용자와 assistant가 2~3번 주고받는 대화를 만든다. 앞 턴은 원본에서 분명히 보이는 내용을 묻고 도구 없이 짧게 답한다. 마지막 질문은 앞의 답을 이어받아 원본만으로는 확실히 읽기 어려운 작은 글자·물체·도표 요소를 묻고, assistant가 대상과 주변 맥락을 담은 bbox로 zoom_in을 실제 호출한 뒤 확대본에서 보이는 내용으로 답한다. 도구 호출은 마지막 질문의 답에서만 한다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다.",
+   "min_turns": 2
+  },
+  {
+   "id": "calc_followup_multi_turn",
+   "weight": 3,
+   "required_tools": [
+    "calculate"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "표·차트로 사용자와 assistant가 2~3번 주고받는 대화를 만든다. 앞 턴은 원본에서 확실히 읽히는 값을 제목·단위와 함께 묻고 도구 없이 답한다. 마지막 질문은 앞서 읽은 값을 이어받아 합계·차이·비율·증감률처럼 의미 있는 계산을 요구하고, assistant가 calculate를 실제 호출한 뒤 결과로 답한다. 계산식의 수치는 이미지에 적힌 값만 쓴다. 도구 호출은 마지막 질문의 답에서만 한다.",
+   "min_turns": 2
+  },
+  {
+   "id": "visual_english_qa",
+   "weight": 4,
+   "forbid_tools": false,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "Write the question, think and answer in English. Ask a question that needs at least two visible pieces of evidence (text, objects, attributes, positions or chart elements). Choose a tool only when it is really needed: zoom_in for small details, calculate for arithmetic on values read from the image. Quote Korean text in the image exactly in quotes. Do not use outside knowledge or guess unreadable text."
+  },
+  {
+   "id": "visual_multi_zoom",
+   "weight": 6,
+   "forbid_tools": false,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "images": 1,
+   "kinds": [],
+   "instruction": "한 이미지 안에서 서로 떨어진 두 영역의 세부를 각각 확인해야 답할 수 있는 비교·종합 질문을 만든다. 첫 번째 영역을 zoom_in으로 확대해 관측을 본 뒤, 그 결과를 바탕으로 두 번째 영역을 다시 zoom_in으로 확인하고 두 관측을 연결해 답한다. 각 bbox는 대상과 판독에 필요한 맥락을 함께 담고, 관측을 보기 전에 다음 판단이나 답을 쓰지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다."
+  },
+  {
+   "id": "visual_disambiguation",
+   "weight": 4,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "같은 종류의 대상이 여러 개 보이는 이미지에서, 지칭이 모호한 질문(예: 그 사람은 무엇을 들고 있나요?)을 만든다. 답에서는 후보 대상들을 위치와 속성으로 구분해 각각 답하거나, 어떤 대상을 기준으로 답하는지 밝힌다. 후보가 하나뿐인 이미지라면 이 과제를 만들지 말고 대상을 분명히 지칭한 질문으로 바꾼다."
+  },
+  {
+   "id": "visual_format_following",
+   "weight": 4,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [],
+   "instruction": "답의 형식을 지정한 질문을 만든다(예: 세 항목의 목록, 두 문장, 한 단어, 마크다운 표, 지정한 순서). 답은 지정한 형식을 정확히 지키면서 이미지 근거에 맞는 내용으로 쓴다. 형식 때문에 근거가 부족해지면 형식 안에서 확인할 수 없는 부분을 밝힌다."
+  },
+  {
+   "id": "tc_summary_insight",
+   "weight": 6,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "표·차트의 핵심 내용을 요약해 달라는 질문을 만들고, 가장 중요한 발견 2~3가지를 수치와 함께 설명한다. 수치는 이미지에 실제로 적힌 값만 인용하고 단위와 시점을 밝힌다. 값이 인쇄되지 않은 차트는 눈금으로 판단할 수 있는 범위의 추세만 말하고 정밀한 수치를 지어내지 않는다.",
+   "reuse_conflicts": [
+    "summary",
+    "describe"
+   ]
+  },
+  {
+   "id": "tc_structured_json",
+   "weight": 5,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "표·차트에서 지정한 항목들을 JSON으로 추출해 달라는 질문을 만든다. 질문에 키 이름을 제시하고, 답은 유효한 JSON 코드 블록과 한두 문장의 설명으로 쓴다. 값은 이미지에 적힌 표기와 단위를 그대로 옮기고, 읽을 수 없는 값은 null로 둔다."
+  },
+  {
+   "id": "tc_web_calc",
+   "weight": 3,
+   "forbid_tools": false,
+   "required_tools": [
+    "web_search",
+    "calculate"
+   ],
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "이미지의 값과 외부 공개 수치를 함께 써야 의미 있는 계산 질문을 만든다(예: 차트의 생산량을 공개된 인구로 나눈 1인당 값). 먼저 이미지에서 값을 읽고, web_search 결과를 본 뒤 출처가 분명한 수치를 골라 calculate로 계산한다. 이미지 근거와 검색 근거를 구분해 출처 URL과 함께 답하고, 시점이나 단위가 맞지 않으면 그 한계를 밝힌다."
+  },
+  {
+   "id": "tc_pair_calc",
+   "weight": 5,
+   "forbid_tools": false,
+   "required_tools": [
+    "calculate"
+   ],
+   "images": 2,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "두 표·차트 이미지에서 각각 값을 읽어 calculate로 계산해야 답할 수 있는 질문을 만든다(예: 두 표의 값 합계, 두 차트의 최댓값 차이). 두 이미지는 주제가 달라도 되며, 그때는 같은 항목이라고 지어내지 말고 각 이미지의 값을 그대로 밝혀 계산한다. 단위가 달라 값끼리 더하거나 빼는 것이 의미 없으면, 각 이미지 안에서 calculate로 증감률이나 비율을 구한 뒤 그 결과를 비교한다. calculate의 실제 결과를 본 뒤 답하되, 최종 답 문장에 각 값이 첫 번째 이미지와 두 번째 이미지 가운데 어디에서 왔는지와 단위·반올림 처리를 함께 쓴다(반올림하지 않았으면 반올림하지 않은 값이라고 쓴다).",
+   "min_turns": 1,
+   "truth_filter": null
+  },
+  {
+   "id": "ocr_structured_json",
+   "weight": 5,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "instruction": "간판·안내문·문서의 정보를 JSON 필드(예: 상호, 전화번호, 운영 시간, 주소, 주의 사항)로 정리해 달라는 질문을 만든다. 답은 유효한 JSON 코드 블록과 짧은 설명으로 쓰고, 값은 이미지의 글자 표기를 그대로 보존한다. 이미지에 없거나 읽을 수 없는 필드는 null로 둔다."
+  },
+  {
+   "id": "ocr_translate_explain",
+   "weight": 4,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "instruction": "이미지에 적힌 외국어(주로 영어) 문구나 한국어 안내 문구의 의미를 묻는 질문을 만든다. 답에서는 원문을 따옴표로 정확히 인용한 뒤 자연스러운 한국어로 옮기고, 이미지 맥락에서 그 문구가 무엇을 안내하는지 설명한다. 읽히지 않는 부분은 옮기지 않고 그 사실을 밝힌다."
+  },
+  {
+   "id": "photo_count_coco",
+   "weight": 6,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "host_ground_truth에 object_counts가 있는 COCO 사진에서만 특정 종류의 정확한 개수를 묻고, 개수를 확인한 근거(위치·구분 단서)와 함께 답한다. crowd_categories에 있는 종류는 개수를 묻지 않는다. object_counts가 없는 사진(GQA·VG)이면 개수 대신 대상의 존재 여부와 속성을 묻는 질문으로 바꾼다."
+  },
+  {
+   "id": "photo_existence_check",
+   "weight": 6,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "사진에 특정 대상이 있는지 묻는 질문을 만든다. 이미지와 주석에 실제로 있는 대상을 묻는 경우와, 장면에 흔히 함께 등장하지만 이 사진에는 없는 대상을 묻는 경우를 섞는다. 없다고 답할 때는 비슷한 대상과 혼동하지 않았는지 근거를 들고, 있다고 답할 때는 위치와 속성을 함께 밝힌다."
+  },
+  {
+   "id": "photo_relation_chain",
+   "weight": 5,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "물체 사이 관계를 두 단계 이상 따라가야 답할 수 있는 질문을 만든다(예: 컵 왼쪽에 놓인 물체 위에 있는 것은 무엇인가요?). think에서 관계를 한 단계씩 확인하고, 답에서는 찾은 대상과 그 근거가 된 관계를 밝힌다. 가림이나 시점 때문에 관계가 불확실하면 그 한계를 밝히고, GQA·VG에서는 정확한 개수를 묻지 않는다."
+  },
+  {
+   "id": "photo_pair_difference",
+   "weight": 6,
+   "forbid_tools": true,
+   "required_tools": [],
+   "images": 2,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "두 사진의 차이점과 공통점을 묻는 질문을 만든다. 두 사진은 장면이 서로 달라도 되며, 공통점이 없으면 지어내지 말고 없다고 답한다. 장면 구성, 대상의 속성, 공간 배치처럼 각 사진에서 확인되는 근거로 비교하고, 각 근거가 첫 번째 사진과 두 번째 사진 가운데 어디에서 왔는지 밝힌다. 정확한 개수는 두 사진 모두 COCO object_counts로 확인될 때만 쓴다."
+  },
+  {
+   "id": "photo_locate_zoom",
+   "weight": 8,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "대상을 이름만이 아니라 위치·관계 단서로 가리키는 질문을 만든다(예: 창가 탁자 위에 놓인 물건, 오른쪽 뒤편에 서 있는 사람이 손에 든 것). zoom_in을 부르기 전 think에서 단서를 풀어 대상이 원본의 어느 부분(위·가운데·아래와 왼쪽·가운데·오른쪽)에 있는지 정하고, 그 부분이 원본에서 왜 잘 보이지 않는지 밝힌 뒤, 대상과 단서가 가리키는 기준 물체를 함께 담는 bbox로 zoom_in을 호출한다. 확대본을 근거로 답하고, 단서에 맞는 대상이 여럿이거나 없으면 그렇다고 답한다. host_ground_truth의 objects와 bbox로 대상의 위치를 확인한다.",
+   "truth_filter": "located_target"
+  },
+  {
+   "id": "zoom_search_retry",
+   "weight": 6,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [],
+   "instruction": "확대해야 확인되는 세부를 묻는 질문을 만든다. 첫 zoom_in은 질문 단서로 가장 그럴듯한 영역을 확대하되, 실제 확대본에 대상이 잘리거나 다른 대상이 담긴 경우로 만든다. 첫 bbox는 질문 단서로 설명할 수 있는 합리적인 추정이어야 하며 일부러 엉뚱한 곳을 고르지 않는다. 다음 판단의 think에서 첫 확대본에 실제로 보인 글자·값과 잘리거나 빠진 부분을 확대본 그대로 밝히고(잘린 글자를 다 읽은 것처럼 인용하지 않는다), bbox를 넓히거나 옮겨 zoom_in을 다시 호출한 뒤 두 번째 확대본을 근거로 답한다. 답의 값·단위·항목명은 원본이나 확대본에 보이는 표기만 쓰고, host_ground_truth에만 있는 단위나 문구는 쓰지 않는다.",
+   "min_turns": 1,
+   "truth_filter": null
+  },
+  {
+   "id": "zoom_unresolvable",
+   "weight": 4,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "host_ground_truth의 objects 가운데 bbox가 이미지의 2% 이하인 작거나 먼 대상을 골라, 그 대상에 적힌 글자·작은 화면 속 내용·손에 든 물건처럼 확대해도 판독되지 않을 세부를 묻는다. 빈 여백이나 objects에 없는 대상은 묻지 않는다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 주변 기준 물체를 함께 담는 bbox를 정한다. 확대본을 본 뒤의 think에는 확대본에서 실제로 보이는 것(모양·색, 읽히는 글자나 기호)과 판독을 막는 원인(흐림·뭉개짐·가림·반사)을 적는다. 답은 읽히는 부분을 그대로 밝히고 읽히지 않는 부분만 확인할 수 없다고 말한다. 확대본에서 세부가 읽히면 판독 불가로 꾸미지 말고 읽힌 대로 답하며, host_ground_truth에 답이 있더라도 확대본에서 보이지 않으면 보인다고 쓰지 않는다.",
+   "min_turns": 1,
+   "truth_filter": "small_object"
+  },
+  {
+   "id": "photo_zoom_unneeded",
+   "weight": 4,
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "photo_objects"
+   ],
+   "instruction": "원본에서 크고 분명하게 보이는 대상의 속성·위치·관계를 묻는 질문을 만든다. 도구 없이 답하고, think에는 대상이 원본에서 충분히 크게 보여 확대할 필요가 없다는 판단 근거를 짧게 쓴다."
+  },
+  {
+   "id": "region_locate",
+   "weight": 6,
+   "required_tools": [],
+   "forbid_tools": true,
+   "images": 1,
+   "kinds": [
+    "photo_objects",
+    "scene_text"
+   ],
+   "instruction": "질문에 답하려면 이미지의 어느 부분을 봐야 하는지 묻는 질문을 만든다(예: 이 사진에서 시계는 어디에 있나요?, 영업시간 안내는 간판의 어디에 적혀 있나요?). 답은 위치를 위·가운데·아래와 왼쪽·가운데·오른쪽의 조합으로 말하고, 그 위치에 함께 보이는 기준 물체나 글자로 설명한다. 위치는 host_ground_truth의 cell을 따르고, cell과 이미지가 모두 맞는 대상만 고른다. 도구 없이 답한다.",
+   "truth_filter": "located_target"
+  },
+  {
+   "id": "tc_cell_lookup_2d",
+   "weight": 6,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table"
+   ],
+   "instruction": "표에서 행 제목과 열 제목을 함께 지정해야 하나로 정해지는 값을 묻는다(예: 2020년의 하드웨어 부문 구성비). 이름이 비슷한 행·열이 있는 표를 우선한다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다. 목표 셀과 그 행 제목·열 제목을 함께 담아 확대하고, 확대본에서 행과 열을 맞춘 근거를 think에 밝혀 답한다. 질문에 반올림 자리를 지정하면 답에서 그대로 따른다."
+  },
+  {
+   "id": "tc_aggregate_many",
+   "weight": 6,
+   "required_tools": [
+    "zoom_in",
+    "calculate"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "instruction": "표·차트에서 값이 4개 이상 12개 이하인 한 행·한 열·한 계열을 골라, 그 값을 모두 더한 합계나 평균을 묻는다. 평균은 값이 9개 이하일 때만 묻는다. 최댓값·최솟값 찾기, 두세 값의 합·차, 서로 다른 행·열의 값을 섞는 계산, 항목 개수 세기는 이 과제가 아니다. 결과가 정수가 아닐 때만 질문에 반올림 자리를 지정한다. zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 그 행·열·계열과 제목·범례만 담는 좁은 bbox(원본 면적의 70% 이하)를 정한다. 확대본에서 읽은 값을 쉼표만 빼고 그대로 하나의 calculate 식에 빠짐없이 넣어 한 번에 계산하고(calculate는 + - * /와 괄호만 받으므로 sum·max·min·round 같은 함수를 쓰지 않는다), 실제 결과로 답하며 지정한 반올림과 원본에 보이는 단위를 따른다.",
+   "min_turns": 1,
+   "truth_filter": "aggregatable_series",
+   "min_calculate_values": 4
+  },
+  {
+   "id": "chart_legend_match",
+   "weight": 5,
+   "required_tools": [
+    "zoom_in"
+   ],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "chart"
+   ],
+   "instruction": "범례가 둘 이상이고 막대·선에 값이 인쇄되지 않은 차트에서, 범례 색과 막대·선 색을 맞춰야 답할 수 있는 질문을 만든다(예: 2005년에 생산량이 가장 낮은 나라). zoom_in을 부르기 전 think에는 질문의 어떤 단서(대상 이름·위치·관계·글자)로 원본의 어느 부분을 봐야 하는지, 그 부분이 원본에서 왜 잘 보이지 않는지를 먼저 쓰고, 그 판단에 맞춰 대상과 판독에 필요한 주변 맥락(기준 물체·제목·범례)을 함께 담는 bbox를 정한다. 범례와 해당 축 위치를 함께 담아 확대하고, think에 어떤 색이 어떤 계열인지 대응시킨 근거를 밝혀 답한다. 색이 비슷해 구별되지 않으면 그렇다고 답한다. host_ground_truth의 legend와 series_values로 답을 확인한다.",
+   "truth_filter": "multi_series_unprinted_chart"
+  },
+  {
+   "id": "ocr_short_answer_en",
+   "weight": 5,
+   "required_tools": [],
+   "forbid_tools": false,
+   "images": 1,
+   "kinds": [
+    "scene_text"
+   ],
+   "instruction": "Write the question, think and answer in English. Ask a short-answer question about text visible in the image (a brand, a number, a name, a time) whose answer is a few words. Answer with the exact spelling, numbers and times from the image. When the text is small, first state in think which part of the image the question points to and why it is hard to read, then call zoom_in on that area with its context. If the text cannot be read even after zooming, say so instead of guessing.",
+   "min_turns": 1,
+   "truth_filter": null,
+   "allow_reused": false
+  },
+  {
+   "id": "text_table_calc",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "truth",
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "required_tools": [
+    "calculate"
+   ],
+   "instruction": "source_text의 표에서 값을 골라 합계·차이·비율·증감률 같은 계산이 필요한 텍스트 질문을 만들고, calculate를 실제로 실행해 그 결과에 근거해 답한다. 표에 없는 수치로 문제를 꾸미지 않는다. 최종 답에는 결과와 단위를 쓰고, 반올림했으면 남긴 자릿수를 밝힌다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다."
+   ]
+  },
+  {
+   "id": "text_table_statistics",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "truth",
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "required_tools": [
+    "statistics"
+   ],
+   "truth_filter": "aggregatable_series",
+   "instruction": "source_text의 표에서 한 행·열·계열에 있는 4개 이상의 값에 대해 평균·중앙값·표준편차·범위·정렬 같은 통계를 묻고, statistics를 실제로 실행해 그 결과에 근거해 답한다. values에는 표의 값을 빠짐없이 숫자로 넣고 measures에는 질문에 필요한 것만 고른다. 표본·모집단 표준편차 가운데 어느 것을 썼는지 답에 밝힌다."
+  },
+  {
+   "id": "text_table_direct",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "truth",
+   "kinds": [
+    "table",
+    "chart"
+   ],
+   "forbid_tools": true,
+   "instruction": "source_text의 표에서 한 값을 찾거나 두 값의 크고 작음을 비교하는 것처럼 계산 도구 없이 바로 답할 수 있는 질문을 만든다. 도구는 제공되지만 부르지 않고, think에는 표에서 값을 바로 찾아 답할 수 있어 도구가 필요 없다는 판단 근거를 짧게 쓴다."
+  },
+  {
+   "id": "text_word_calc",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "calculate"
+   ],
+   "instruction": "text_topic 소재로 할인·이자·비율·분배·속력처럼 계산이 필요한 실생활 문장제를 만든다. 계산에 필요한 값과 조건을 모두 질문에 적고, calculate를 실제로 실행해 그 결과에 근거해 답한다. think에는 조건을 식으로 바꾸는 과정을 쓰고, 최종 답에는 결과와 단위를 쓰고, 반올림했으면 남긴 자릿수를 밝힌다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다."
+   ]
+  },
+  {
+   "id": "text_date",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "date_calc"
+   ],
+   "instruction": "text_topic 소재로 두 날짜 사이의 기간, 어떤 날짜에서 며칠 뒤(또는 앞)의 날짜와 요일, 특정 날짜의 요일을 묻는 질문을 만든다. 날짜는 연·월·일을 모두 질문에 적고 '오늘'처럼 확인할 수 없는 기준을 쓰지 않는다. date_calc를 실제로 실행해 그 결과에 근거해 답하고, 첫날을 포함해 세는지처럼 질문이 정한 계산 기준을 답에 밝힌다.",
+   "writer_notes": [
+    "date_calc의 days_between 결과는 end_date에서 date를 뺀 일수(시작일 미포함)다. 첫날과 끝날을 모두 세는 기간이면 그 결과에 1을 더하는 계산을 calculate로 하고, 어느 기준인지 답에 밝힌다."
+   ]
+  },
+  {
+   "id": "text_unit",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "convert_unit"
+   ],
+   "instruction": "text_topic 소재로 평과 제곱미터, 마일과 킬로미터, 화씨와 섭씨, 파운드와 킬로그램, 갤런과 리터처럼 단위 변환이 필요한 질문을 만든다. 변환할 값과 단위를 질문에 적고, convert_unit을 실제로 실행해 그 결과에 근거해 답한다. 최종 답에는 결과와 단위를 쓰고, 반올림했으면 남긴 자릿수를 밝힌다."
+  },
+  {
+   "id": "text_count",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "count_text"
+   ],
+   "instruction": "text_topic 소재로 2~6문장의 글(자기소개 문단, 공지문, 메시지 초안 등)을 질문에 직접 쓰고, 그 글의 글자 수(공백 포함 또는 제외)나 단어 수를 묻거나 정해진 글자 수 제한을 넘는지 묻는다. count_text의 text에는 질문의 글을 그대로 넣고, 그 결과에 근거해 답한다."
+  },
+  {
+   "id": "text_word_statistics",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "statistics"
+   ],
+   "instruction": "text_topic 소재로 질문에 5~12개의 수치(점수, 기록, 측정값, 판매량 등)를 나열하고 평균·중앙값·표준편차·범위·순위 같은 통계를 묻는다. statistics를 실제로 실행해 그 결과에 근거해 답하고, 표본·모집단 표준편차 가운데 어느 것을 썼는지 밝힌다."
+  },
+  {
+   "id": "text_date_cost",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "date_calc",
+    "calculate"
+   ],
+   "instruction": "text_topic 소재로 두 날짜 사이의 일수를 구한 뒤 그 일수로 비용·분량·이자 같은 값을 계산해야 풀리는 질문을 만든다. date_calc로 일수를 구하고, 그 결과를 calculate 식에 그대로 넣어 계산한 뒤 답한다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다.",
+    "date_calc의 days_between 결과는 end_date에서 date를 뺀 일수(시작일 미포함)다. 첫날과 끝날을 모두 세는 기간이면 그 결과에 1을 더하는 계산을 calculate로 하고, 어느 기준인지 답에 밝힌다."
+   ]
+  },
+  {
+   "id": "text_unit_price",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "convert_unit",
+    "calculate"
+   ],
+   "instruction": "text_topic 소재로 단위를 바꾼 뒤 계산해야 풀리는 질문(예: 제곱미터로 적힌 면적의 평당 가격, 마일로 적힌 거리의 시간당 속력)을 만든다. convert_unit으로 단위를 바꾸고, 그 결과를 calculate 식에 그대로 넣어 계산한 뒤 답한다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다."
+   ]
+  },
+  {
+   "id": "text_no_tool",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "forbid_tools": true,
+   "instruction": "text_topic 소재로 계산·날짜·단위·글자 수 세기가 필요 없는 질문(개념 설명, 두 방법의 비교, 실천 조언, 짧은 글 다듬기 등)을 만든다. 도구는 제공되지만 부르지 않고 바로 답하며, think에는 이 질문에 도구가 필요 없는 이유를 짧게 쓴다."
+  },
+  {
+   "id": "text_word_calc_en",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "required_tools": [
+    "calculate"
+   ],
+   "instruction": "text_topic 소재로 영어로 된 실생활 계산 문장제(할인, 이자, 비율, 분배, 속력 등)를 만든다. 질문·think·답을 모두 영어로 쓴다. 계산에 필요한 값과 조건을 모두 질문에 적고, calculate를 실제로 실행해 그 결과에 근거해 답한다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다."
+   ]
+  },
+  {
+   "id": "text_tool_choice_en",
+   "weight": 1,
+   "modality": "text",
+   "text_source": "none",
+   "instruction": "text_topic 소재로 영어 질문을 만든다. 날짜 계산, 단위 변환, 통계, 글자 수 세기, 산술 가운데 하나가 필요한 질문이면 알맞은 도구 하나를 골라 실제로 실행한 뒤 답하고, 도구가 필요 없는 질문이면 바로 답한다. 질문·think·답을 모두 영어로 쓰고, think에는 도구를 고른(또는 쓰지 않은) 이유를 짧게 쓴다.",
+   "writer_notes": [
+    "비율 조건은 식에 0.8처럼 바꾼 수를 쓰지 말고, 질문에 적은 수와 100으로 (100 - 20) / 100처럼 식 안에 넣는다. 질문과 도구 결과에 없는 새 수치를 think나 답에 쓰지 않는다."
+   ]
+  }
+ ]
+}
