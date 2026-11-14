@@ -179,7 +179,7 @@ Coll|ins| offer| of| marriage| showed| an| independence| seldom| seen| in| hero|
 
 | Tokenizer | 한국어 예시 합 (1+2+3) | EXAONE 대비 |
 | --- | --- | --- |
-| **EXAONE-4.0** | **132** | — |
+| **EXAONE-4.0** | **132** | - |
 | KANANA-1.5 | 146 | +10.6% |
 | Llama-3.2 | 146 | +10.6% |
 | Qwen3 | 177 | +34.1% |
