@@ -24,7 +24,7 @@ class SharedRuntimeProtocol(Protocol):
     worker: Any
 
     def run(self, kind: str, payload: dict, timeout: float | None = ...) -> Any:
-        """job 을 큐에 넣고 결과를 기다린다. vlm: str, chat: dict."""
+        """job 을 큐에 넣고 결과를 기다린다. vlm과 chat 모두 response/reasoning/think_closed dict."""
         ...
 
     def stream(

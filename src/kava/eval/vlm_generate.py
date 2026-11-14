@@ -9,21 +9,55 @@ import torch
 from safetensors.torch import load_file
 from kava.ckpt import load_meta
 from kava.device import resolve_device
-from kava.model_vlm import build_vlm, IMAGE_TOKEN_INDEX
+from kava.model_vlm import MARKER_EMBEDDINGS_FILE, build_vlm, load_marker_embeddings, IMAGE_TOKEN_INDEX
 from kava.vision.siglip2 import Siglip2Config, build_siglip2_processor, siglip2_preprocess
-from kava.data.tokenizer import load_tokenizer
-from kava.data.vlm import tokenizer_image_token, IMAGE_PLACEHOLDER, SYS_VLM
+from kava.data.tokenizer import load_klava_tokenizer, marker_token_ids
+from kava.data.vlm import tokenizer_image_token
+from kava.eval.vlm_prompt import build_vlm_messages, split_thinking # noqa: F401 (서빙이 여기서 import한다)
 
 
-def load_vlm_for_inference(ckpt_dir: str, device=None, dtype=torch.bfloat16, verbose=True):
+def load_checkpoint_weights(vlm, ckpt_dir: str, meta: dict, marker_ids: list[int] | None = None,
+                            device=None) -> dict:
+    """체크포인트 디렉터리의 가중치를 build_vlm으로 만든 모델에 올린다(추론 로드와 학습 --init_from이 함께 쓴다).
+
+    projector, 미세조정한 vision 백본(있으면), LM(LoRA adapter 또는 full의 language_model.safetensors),
+    표지 행 순서로 올린다. load_state_dict가 모델 쪽 dtype으로 복사하므로 fp32 학습 모델에는 저장된 fp32 값이
+    그대로 들어간다. 반환: {"adapter", "ft_vision", "full_lm", "marker_ids"}.
+    """
+    has_adapter = bool(meta.get("lora")) and os.path.isdir(os.path.join(ckpt_dir, "adapter"))
+    ft_vision = os.path.exists(os.path.join(ckpt_dir, "vision_encoder.safetensors"))
+    full_lm = not has_adapter and meta.get("lm_mode") == "full"
+    # projector
+    proj = load_file(os.path.join(ckpt_dir, "projector.safetensors"))
+    vlm.connector.load_state_dict({k: v for k, v in proj.items()}, strict=True)
+    # fine-tuned vision 백본
+    if ft_vision:
+        vis = load_file(os.path.join(ckpt_dir, "vision_encoder.safetensors"))
+        vlm.vision_encoder.backbone.load_state_dict({k: v for k, v in vis.items()}, strict=True)
+    # LoRA adapter
+    if has_adapter:
+        from peft import PeftModel
+        vlm.language_model = PeftModel.from_pretrained(
+            vlm.language_model, os.path.join(ckpt_dir, "adapter")).to(device)
+    elif full_lm:
+        lm = load_file(os.path.join(ckpt_dir, "language_model.safetensors"))
+        vlm.language_model.load_state_dict({k: v for k, v in lm.items()}, strict=True)
+    # 표지 행: LM 가중치(어댑터 포함)를 올린 뒤에 써야 full 체크포인트의 값과도 일치한다
+    saved_ids, marker_rows = load_marker_embeddings(os.path.join(ckpt_dir, MARKER_EMBEDDINGS_FILE), marker_ids)
+    vlm.apply_marker_rows(saved_ids, marker_rows)
+    return {"adapter": has_adapter, "ft_vision": ft_vision, "full_lm": full_lm, "marker_ids": saved_ids}
+
+
+def load_vlm_for_inference(ckpt_dir: str, device=None, dtype=torch.bfloat16, verbose=True,
+                           marker_ids: list[int] | None = None):
     """meta.json 기반으로 KLaVA를 추론용으로 복원. (vlm, meta) 반환.
 
     device=None이면 cuda: mps: cpu 순으로 자동 선택한다(KLAVA_DEVICE로 override).
+    학습한 표지 행(marker_embeddings.safetensors)은 LM 입력 임베딩(tied lm_head)에 쓴다. marker_ids를 주면
+    저장된 id가 토크나이저의 표지 id와 같은지 확인한다.
     """
     device = resolve_device(device)
     meta = load_meta(ckpt_dir)
-    has_adapter = bool(meta.get("lora")) and os.path.isdir(os.path.join(ckpt_dir, "adapter"))
-    ft_vision = os.path.exists(os.path.join(ckpt_dir, "vision_encoder.safetensors"))
 
     base_id = meta["exaone_id"]
 
@@ -37,118 +71,68 @@ def load_vlm_for_inference(ckpt_dir: str, device=None, dtype=torch.bfloat16, ver
         lm_master_dtype=dtype, vis_master_dtype=dtype, con_master_dtype=dtype,
         device=device, attn_implementation="sdpa", verbose=verbose,
     )
-    # projector
-    proj = load_file(os.path.join(ckpt_dir, "projector.safetensors"))
-    vlm.connector.load_state_dict({k: v for k, v in proj.items()}, strict=True)
-    # fine-tuned vision 백본
-    if ft_vision:
-        vis = load_file(os.path.join(ckpt_dir, "vision_encoder.safetensors"))
-        vlm.vision_encoder.backbone.load_state_dict({k: v for k, v in vis.items()}, strict=True)
-    # LoRA adapter
-    if has_adapter:
-        from peft import PeftModel
-        vlm.language_model = PeftModel.from_pretrained(
-            vlm.language_model, os.path.join(ckpt_dir, "adapter")).to(device)
-    elif meta.get("lm_mode") == "full":
-        lm = load_file(os.path.join(ckpt_dir, "language_model.safetensors"))
-        vlm.language_model.load_state_dict({k: v for k, v in lm.items()}, strict=True)
+    loaded = load_checkpoint_weights(vlm, ckpt_dir, meta, marker_ids=marker_ids, device=device)
+    has_adapter, ft_vision, saved_ids = loaded["adapter"], loaded["ft_vision"], loaded["marker_ids"]
     vlm.eval()
     if verbose:
         print(f"[infer] ckpt={ckpt_dir} backbone={meta['vision_backbone']} device={device} "
               f"seq_len={meta['siglip_num_patches']} "
-              f"adapter={has_adapter} ft_vision={ft_vision}", flush=True)
+              f"adapter={has_adapter} ft_vision={ft_vision} markers={saved_ids}", flush=True)
     return vlm, meta
 
 
-def _prepare_image_inputs(image_path, siglip_proc, device):
-    """이미지 1장: encode_images에 넘길 kwargs.
+def _prepare_image_inputs(image_paths, siglip_proc, device):
+    """이미지 n장: encode_images에 넘길 kwargs(자리표시 등장 순서).
 
-    SigLIP-2 NaFlex: {"pixel_values": (1,N,768), "pixel_attention_mask": (1,N), "spatial_shapes": (1,2)}.
+    SigLIP-2 NaFlex: {"pixel_values": (n,N,768), "pixel_attention_mask": (n,N), "spatial_shapes": (n,2)}.
     """
-    bundle = siglip2_preprocess(image_path, siglip_proc)
-    return {
-        "pixel_values": bundle["pixel_values"].unsqueeze(0).to(device),
-        "pixel_attention_mask": bundle["pixel_attention_mask"].unsqueeze(0).to(device),
-        "spatial_shapes": bundle["spatial_shapes"].unsqueeze(0).to(device),
-    }
+    bundles = [siglip2_preprocess(path, siglip_proc) for path in image_paths]
+    return {key: torch.stack([b[key] for b in bundles], dim=0).to(device)
+            for key in ("pixel_values", "pixel_attention_mask", "spatial_shapes")}
 
 
-def build_vlm_messages(prompt: str, history: list[dict] | None = None) -> list[dict]:
-    """이미지 마커를 유지하며 KLaVA 추론용 대화 메시지를 생성."""
-    if not isinstance(prompt, str):
-        raise ValueError("prompt는 문자열이어야 합니다.")
-    clean_prompt = prompt.replace(IMAGE_PLACEHOLDER, "").strip()
-    if not clean_prompt:
-        raise ValueError("prompt는 비어 있을 수 없습니다.")
-
-    clean_history: list[dict] = []
-    expected_role = "user"
-    for index, message in enumerate(history or []):
-        if not isinstance(message, dict):
-            raise ValueError(f"history[{index}]는 메시지 객체여야 합니다.")
-
-        role = message.get("role")
-        if role not in ("user", "assistant"):
-            raise ValueError(
-                f"history[{index}].role은 user 또는 assistant여야 합니다: {role!r}"
-            )
-        if role != expected_role:
-            raise ValueError(
-                f"history[{index}].role은 {expected_role}여야 합니다: {role!r}"
-            )
-
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise ValueError(f"history[{index}].content는 문자열이어야 합니다.")
-        content = content.replace(IMAGE_PLACEHOLDER, "").strip()
-        if not content:
-            raise ValueError(f"history[{index}].content는 비어 있을 수 없습니다.")
-
-        clean_history.append({"role": role, "content": content})
-        expected_role = "assistant" if role == "user" else "user"
-
-    if expected_role == "assistant":
-        raise ValueError("history는 assistant 응답까지 포함한 완결된 턴이어야 합니다.")
-
-    messages = [
-        {"role": "system", "content": SYS_VLM},
-        *clean_history,
-        {"role": "user", "content": clean_prompt},
-    ]
-    first_user = next(message for message in messages if message["role"] == "user")
-    first_user["content"] = f"{IMAGE_PLACEHOLDER}\n{first_user['content']}"
-    return messages
+def build_prompt_ids(tokenizer, prompt: str, history: list[dict] | None = None, num_images: int = 1,
+                     enable_thinking: bool = True) -> list[int]:
+    """KLaVA 템플릿으로 생성 프롬프트를 렌더하고 <image>를 IMAGE_TOKEN_INDEX로 바꾼다."""
+    messages = build_vlm_messages(prompt, history=history, num_images=num_images)
+    text = tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
+    ids = tokenizer_image_token(text, tokenizer)
+    image_token_count = ids.count(IMAGE_TOKEN_INDEX)
+    if image_token_count != num_images:
+        raise RuntimeError(
+            f"KLaVA 프롬프트의 이미지 토큰 수({image_token_count})가 이미지 수({num_images})와 다릅니다.")
+    return ids
 
 
 @torch.inference_mode()
 def generate_text(
     vlm, tokenizer, image_path, prompt,
-    siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=False,
+    siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
     device=None, history: list[dict] | None = None,
 ):
-    """이미지 1장과 완결된 대화 history로 다음 assistant 응답을 생성한다."""
+    """이미지(1장 또는 경로 목록)와 완결된 대화 history로 다음 assistant 응답을 생성한다.
+
+    think를 켜면(기본) 반환 텍스트는 "추론 </think> 답변" 형태다. split_thinking으로 나눈다.
+    """
     device = resolve_device(device)
     if max_new_tokens <= 0:
         raise ValueError("max_new_tokens는 1 이상이어야 합니다.")
-        
-    # 텍스트 인코딩(EXAONE chat 템플릿 + <image>: IMAGE_TOKEN_INDEX)
-    messages = build_vlm_messages(prompt, history=history)
-    text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
-    ids = tokenizer_image_token(text, tokenizer)
-    image_token_count = ids.count(IMAGE_TOKEN_INDEX)
-    if image_token_count != 1:
-        raise RuntimeError(
-            f"KLaVA 프롬프트에는 이미지 토큰이 1개여야 합니다: {image_token_count}개"
-        )
+    image_paths = [image_path] if isinstance(image_path, (str, os.PathLike)) else list(image_path)
+
+    # 텍스트 인코딩(KLaVA 챗 템플릿 + <image>: IMAGE_TOKEN_INDEX)
+    ids = build_prompt_ids(tokenizer, prompt, history=history, num_images=len(image_paths),
+                           enable_thinking=enable_thinking)
     input_ids = torch.tensor([ids], dtype=torch.long, device=device)
     attn = torch.ones_like(input_ids)
 
     # 이미지: encode_images kwargs
-    image_inputs = _prepare_image_inputs(image_path, siglip_proc, device)
+    image_inputs = _prepare_image_inputs(image_paths, siglip_proc, device)
 
     # 학습과 같은 encode_images와 _merge를 사용한다
     image_embeds, img_token_mask = vlm.encode_images(**image_inputs)
-    inputs_embeds, _, keep = vlm._merge(input_ids, attn, None, image_embeds, img_token_mask)
+    inputs_embeds, _, keep = vlm._merge(input_ids, attn, None, image_embeds, img_token_mask,
+                                        image_counts=[len(image_paths)])
     position_ids = (keep.cumsum(-1) - 1).clamp(min=0)
 
     lm = vlm.language_model
@@ -212,7 +196,10 @@ def main():
     ap.add_argument("--prompt", default="이 이미지를 한국어로 설명해 주세요.")
     ap.add_argument("--max_new_tokens", type=int, default=128)
     ap.add_argument("--temperature", type=float, default=0.1)
-    ap.add_argument("--enable_thinking", action="store_true", default=False)
+    # think는 기본으로 켠다. --no-enable_thinking으로 끈다.
+    ap.add_argument("--enable_thinking", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--joint", action="store_true",
+                    help="모든 이미지를 한 프롬프트에 함께 넣는다(2장 이상이면 Picture k 줄). 기본은 이미지마다 따로 생성한다.")
     args = ap.parse_args()
 
     images = collect_images(args.image, args.image_dir)
@@ -220,23 +207,30 @@ def main():
         raise SystemExit("이미지가 없습니다: --image 또는 --image_dir 를 확인하세요.")
 
     device = resolve_device()
-    tokenizer = load_tokenizer()
-    vlm, meta = load_vlm_for_inference(args.ckpt, device=device) # 모델은 1회만 로드
+    tokenizer = load_klava_tokenizer()
+    vlm, meta = load_vlm_for_inference(args.ckpt, device=device, marker_ids=marker_token_ids(tokenizer)) # 모델은 1회만 로드
     siglip_proc = build_siglip2_processor(
         meta["siglip_model_id"],
         max_num_patches=int(meta["siglip_num_patches"]))
-    print(f"\n[batch] {len(images)}개 이미지 순차 처리 (device={device}, prompt='{args.prompt}')\n" + "=" * 60)
-    for i, img in enumerate(images, 1):
+    groups = [images] if args.joint else [[img] for img in images]
+    mode = "한 프롬프트" if args.joint else "순차 처리"
+    print(f"\n[batch] {len(images)}개 이미지 {mode} (device={device}, think={args.enable_thinking}, "
+          f"prompt='{args.prompt}')\n" + "=" * 60)
+    for i, group in enumerate(groups, 1):
         try:
-            cap = generate_text(
-                vlm, tokenizer, img, args.prompt,
+            out = split_thinking(generate_text(
+                vlm, tokenizer, group, args.prompt,
                 siglip_proc=siglip_proc, max_new_tokens=args.max_new_tokens,
                 temperature=args.temperature, enable_thinking=args.enable_thinking,
                 device=device,
-            )
+            ), args.enable_thinking)
+            cap = out["response"] if out["think_closed"] else "<think가 닫히지 않음>"
+            if out["reasoning"]:
+                cap = f"{cap}\n       think: {out['reasoning']}"
         except Exception as e:
             cap = f"<생성 실패: {e}>"
-        print(f"[{i:2d}/{len(images)}] {os.path.basename(img)}\n       : {cap}", flush=True)
+        names = ", ".join(os.path.basename(p) for p in group)
+        print(f"[{i:2d}/{len(groups)}] {names}\n       : {cap}", flush=True)
     print("=" * 60)
 
 

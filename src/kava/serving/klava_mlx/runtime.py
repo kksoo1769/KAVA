@@ -19,11 +19,12 @@ from typing import Any, Callable, Optional
 
 import mlx.core as mx
 
+from kava.eval.vlm_prompt import split_thinking
 from kava.paths import REPO_ROOT
 from kava.serving.protocol import StreamResult
 
 from . import MLX_SUBDIR, default_ckpt_dir, mlx_root
-from .model import ENDOFTURN, emit_token, load_klava_mlx
+from .model import ENDOFTURN, MARKER_EMBEDDINGS_FILE, emit_token, load_klava_mlx
 
 __all__ = ["MLXSharedRuntime", "MLXRuntimeConfig", "Job", "RESIZE_BACKEND", "MLX_SUBDIR"]
 
@@ -81,7 +82,7 @@ class MLXRuntimeConfig:
         missing: list[str] = []
         for label, path, needed in (
             ("KLAVA_CKPT", Path(self.ckpt_dir), ["meta.json", "projector.safetensors",
-                                                 "vision_encoder.safetensors"]),
+                                                 "vision_encoder.safetensors", MARKER_EMBEDDINGS_FILE]),
             ("KLAVA_MLX_MODEL_DIR", Path(self.model_dir), ["config.json"]),
             ("KLAVA_MLX_ADAPTER_DIR", Path(self.adapter_dir), ["adapter_config.json",
                                                                "adapters.safetensors"]),
@@ -213,17 +214,22 @@ class MLXSharedRuntime:
 
     @contextmanager
     def _adapter(self, on: bool):
-        """요청에 따라 LoRA 어댑터를 켜거나 끄는 컨텍스트."""
+        """요청에 따라 LoRA 어댑터와 학습한 표지 행을 함께 켜거나 끄는 컨텍스트.
+
+        끄면 감독 대화가 원래 EXAONE을 쓰도록 표지 행도 원래 값으로 되돌린다.
+        """
         lora = self.vlm.lora
-        if lora is None:
-            yield
-            return
-        prev = lora.enabled
-        lora.set(on)
+        prev_lora = lora.enabled if lora is not None else None
+        prev_markers = self.vlm.markers_enabled
+        if lora is not None:
+            lora.set(on)
+        self.vlm.set_markers(on)
         try:
             yield
         finally:
-            lora.set(prev)
+            if lora is not None:
+                lora.set(prev_lora)
+            self.vlm.set_markers(prev_markers)
 
     @property
     def lora_enabled(self) -> bool:
@@ -338,10 +344,13 @@ class MLXSharedRuntime:
         temperature: float = 0.1,
         max_new_tokens: int = 2048,
         history: list[dict] | None = None,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
-    ) -> str:
-        """LoRA를 적용해 KLaVA의 단일 턴과 여러 턴 요청을 처리."""
+    ) -> dict:
+        """LoRA를 적용해 KLaVA의 단일 턴과 여러 턴 요청을 처리. think는 기본으로 켠다.
+
+        반환: {"response", "reasoning", "think_closed"} (torch 런타임과 같은 형식).
+        """
         if max_new_tokens <= 0:
             raise ValueError("max_new_tokens는 1 이상이어야 합니다.")
 
@@ -358,7 +367,7 @@ class MLXSharedRuntime:
                 sampler=self._sampler(temperature),
                 on_token=on_token,
             )
-        return out.text
+        return split_thinking(out.text, enable_thinking)
 
     # 채팅 요청 처리
     def run_chat(

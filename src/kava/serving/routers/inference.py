@@ -26,7 +26,7 @@ def generate(body: KLaVARequest, runtime: RuntimeDep):
     payload = to_vlm_payload(body)
     if body.stream:
         return sse_response(runtime, kind="vlm", payload=payload)
-    return {"response": run_job(runtime, kind="vlm", payload=payload)}
+    return vlm_body(run_job(runtime, kind="vlm", payload=payload))
 
 @router.post("/reread", response_model=KLaVAResponse)
 def reread(body: KLaVARereadRequest, runtime: RuntimeDep):
@@ -39,7 +39,7 @@ def reread(body: KLaVARereadRequest, runtime: RuntimeDep):
     payload = to_vlm_payload(body, crop_path)
     if body.stream:
         return sse_response(runtime, kind="vlm", payload=payload)
-    return {"response": run_job(runtime, kind="vlm", payload=payload)}
+    return vlm_body(run_job(runtime, kind="vlm", payload=payload))
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(body: ChatRequest, runtime: RuntimeDep):
@@ -62,6 +62,12 @@ def to_vlm_payload(body: KLaVARequest, img_path: str | None = None) -> dict:
         "enable_thinking": body.enable_thinking,
     }
 
+def vlm_body(value: str | dict) -> dict:
+    """run_vlm 결과(답변 문자열 또는 response/reasoning/think_closed dict)를 KLaVAResponse 본문으로 변환."""
+    if isinstance(value, str):
+        return KLaVAResponse(response=value).model_dump()
+    return KLaVAResponse(**value).model_dump()
+
 def to_chat_payload(body: ChatRequest) -> dict:
     """ChatRequest를 SharedRuntime.run_chat 키워드 인자 dict로 변환."""
     return {
@@ -79,8 +85,8 @@ def sse(event: str, data: dict) -> str:
 def done_body(value: str | dict) -> dict:
     """일반 응답과 같은 스키마로 완료 이벤트 본문을 생성."""
     if isinstance(value, str):
-        return KLaVAResponse(response=value).model_dump() # vlm은 문자열 하나
-    return ChatResponse(**value).model_dump() # chat은 3개 키가 든 dict
+        return KLaVAResponse(response=value).model_dump()
+    return ChatResponse(**value).model_dump() # vlm과 chat 모두 같은 3개 키가 든 dict
 
 def stream_events(runtime: SharedRuntimeProtocol, kind: str, payload: dict):
     """증분을 전달하고 마지막에 전체 응답을 보낸다. 시작 후 오류는 오류 이벤트로 처리."""

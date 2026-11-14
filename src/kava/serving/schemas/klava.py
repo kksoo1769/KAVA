@@ -16,13 +16,15 @@ class KLaVARequest(BaseModel):
     history: list[KLaVAHistoryMessage] | None = None
     temperature: float = 0.1
     max_new_tokens: int = 4096
-    enable_thinking: bool = False
+    enable_thinking: bool = True # KLaVA 템플릿의 기본(EXAONE-4.5 규칙)
     # True이면 응답을 SSE로 전달한다
     stream: bool = False
 
 class KLaVAResponse(BaseModel):
-    """POST /generate 응답 본문"""
+    """POST /generate 응답 본문. response는 답변이고, think를 켜면 추론은 reasoning에 따로 담는다."""
     response: str
+    reasoning: str = ""
+    think_closed: bool = True
 
 class KLaVARereadRequest(KLaVARequest):
     """POST /reread 요청 본문"""

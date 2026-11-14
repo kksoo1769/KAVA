@@ -14,9 +14,9 @@ import torch
 from peft import PeftModel
 
 
-from kava.data.tokenizer import load_tokenizer
+from kava.data.tokenizer import load_klava_tokenizer, load_tokenizer, marker_token_ids
 from kava.device import resolve_device
-from kava.eval.vlm_generate import load_vlm_for_inference, generate_text
+from kava.eval.vlm_generate import load_vlm_for_inference, generate_text, split_thinking
 from kava.serving.protocol import StreamResult
 from kava.vision.siglip2 import build_siglip2_processor
 
@@ -32,8 +32,12 @@ class SharedRuntime:
     """EXAONE을 한 번만 로드하여 KLaVA(adapter on)와 Supervisor(adapter off)에 공유"""
     def __init__(self, ckpt_dir, device=None):
         device = resolve_device(device)
+        # 감독 대화(adapter off)는 원래 EXAONE-4.0 템플릿, KLaVA 요청은 KLaVA 템플릿을 쓴다
         self.tokenizer = load_tokenizer()
-        self.vlm, self.meta = load_vlm_for_inference(ckpt_dir, device=device, dtype=torch.bfloat16, verbose=False)
+        self.vlm_tokenizer = load_klava_tokenizer()
+        self.vlm, self.meta = load_vlm_for_inference(
+            ckpt_dir, device=device, dtype=torch.bfloat16, verbose=False,
+            marker_ids=marker_token_ids(self.vlm_tokenizer))
         self.processor = build_siglip2_processor(
             self.meta["siglip_model_id"], int(self.meta["siglip_num_patches"]))
         self.device = device
@@ -105,19 +109,21 @@ class SharedRuntime:
         img_path: str, prompt: str,
         temperature: float = .1, max_new_tokens: int = 2048,
         history: list[dict] | None = None,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
-    ) -> str:
-        """KLaVA의 단일 턴과 여러 턴 요청을 처리.
+    ) -> dict:
+        """KLaVA의 단일 턴과 여러 턴 요청을 처리. think는 기본으로 켠다.
 
         torch 백엔드는 토큰 스트리밍을 지원하지 않아 on_token을 사용하지 않는다.
+        반환: {"response", "reasoning", "think_closed"} (chat과 같은 형식).
         """
-        return generate_text(
-            self.vlm, self.tokenizer, img_path, prompt,
+        text = generate_text(
+            self.vlm, self.vlm_tokenizer, img_path, prompt,
             siglip_proc=self.processor,
             max_new_tokens=max_new_tokens, temperature=temperature,
             device=self.device, history=history, enable_thinking=enable_thinking,
         )
+        return split_thinking(text, enable_thinking)
 
     def run_chat(
         self,
@@ -138,7 +144,8 @@ class SharedRuntime:
         do_sample = temperature > 0
 
         adapter_off = (self.lm.disable_adapter() if isinstance(self.lm, PeftModel) else nullcontext())
-        with adapter_off:
+        # 표지 행도 원래 값으로 되돌려 감독 대화가 원래 LM을 쓰게 한다(full 체크포인트는 그대로다)
+        with adapter_off, self.vlm.base_marker_rows():
             out = self.lm.generate(
                 input_ids=input_ids,
                 attention_mask=attn_mask,

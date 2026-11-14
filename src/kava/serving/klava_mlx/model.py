@@ -15,6 +15,9 @@ import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 
 from kava.ckpt import load_meta
+from kava.data.tokenizer import KLAVA_CHAT_TEMPLATE
+# torch 없이 import되는 공유 메시지 규칙(torch 평가 경로와 같다)
+from kava.eval.vlm_prompt import IMAGE_PLACEHOLDER, build_vlm_messages
 from .preprocess import preprocess_image
 from .vision import (
     Siglip2VisionConfig,
@@ -26,8 +29,8 @@ from .vision import (
 __all__ = [
     "IMAGE_TOKEN_INDEX",
     "IMAGE_PLACEHOLDER",
-    "SYS_VLM",
     "ENDOFTURN",
+    "MARKER_EMBEDDINGS_FILE",
     "tokenizer_image_token",
     "build_vlm_messages",
     "Connector",
@@ -41,14 +44,9 @@ __all__ = [
 
 IGNORE_INDEX = -100
 IMAGE_TOKEN_INDEX = -200
-IMAGE_PLACEHOLDER = "<image>"
 ENDOFTURN = "[|endofturn|]"
-SYS_VLM = (
-    "당신은 이미지와 텍스트를 이해하는 AI 어시스턴트입니다. "
-    "이미지가 함께 주어지면 이미지에 실제로 보이는 내용에 근거해 사실대로 답하고, "
-    "이미지가 없으면 주어진 텍스트에 근거해 답합니다. "
-    "질문이 한국어이면 한국어로, 영어이면 영어로 답합니다."
-)
+# kava.model_vlm.MARKER_EMBEDDINGS_FILE과 같은 이름(torch를 import하지 않으려고 따로 둔다)
+MARKER_EMBEDDINGS_FILE = "marker_embeddings.safetensors"
 
 
 def emit_token(on_token: Callable[[str], None], text: str) -> bool:
@@ -77,46 +75,6 @@ def tokenizer_image_token(text: str, tokenizer) -> list[int]:
         if part:
             out.extend(hf(part, add_special_tokens=False)["input_ids"])
     return out
-
-
-def build_vlm_messages(prompt: str, history: Optional[list[dict]] = None) -> list[dict]:
-    """KLaVA 추론용 대화 메시지를 생성."""
-    if not isinstance(prompt, str):
-        raise ValueError("prompt는 문자열이어야 합니다.")
-    clean_prompt = prompt.replace(IMAGE_PLACEHOLDER, "").strip()
-    if not clean_prompt:
-        raise ValueError("prompt는 비어 있을 수 없습니다.")
-
-    clean_history: list[dict] = []
-    expected_role = "user"
-    for index, message in enumerate(history or []):
-        if not isinstance(message, dict):
-            raise ValueError(f"history[{index}]는 메시지 객체여야 합니다.")
-        role = message.get("role")
-        if role not in ("user", "assistant"):
-            raise ValueError(f"history[{index}].role은 user 또는 assistant여야 합니다: {role!r}")
-        if role != expected_role:
-            raise ValueError(f"history[{index}].role은 {expected_role}여야 합니다: {role!r}")
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise ValueError(f"history[{index}].content는 문자열이어야 합니다.")
-        content = content.replace(IMAGE_PLACEHOLDER, "").strip()
-        if not content:
-            raise ValueError(f"history[{index}].content는 비어 있을 수 없습니다.")
-        clean_history.append({"role": role, "content": content})
-        expected_role = "assistant" if role == "user" else "user"
-
-    if expected_role == "assistant":
-        raise ValueError("history는 assistant 응답까지 포함한 완결된 턴이어야 합니다.")
-
-    messages = [
-        {"role": "system", "content": SYS_VLM},
-        *clean_history,
-        {"role": "user", "content": clean_prompt},
-    ]
-    first_user = next(m for m in messages if m["role"] == "user")
-    first_user["content"] = f"{IMAGE_PLACEHOLDER}\n{first_user['content']}"
-    return messages
 
 
 class Connector(nn.Module):
@@ -362,6 +320,7 @@ class KlavaMLXVLM:
         vision_config: Siglip2VisionConfig,
         lora: Optional[LoraController] = None,
         embed_dtype: mx.Dtype = mx.bfloat16,
+        markers: Optional[tuple[list[int], mx.array]] = None,
     ):
         self.vision = vision
         self.connector = connector
@@ -372,6 +331,34 @@ class KlavaMLXVLM:
         self.lora = lora
         self.embed_dtype = embed_dtype
         self.max_num_patches = int(meta["siglip_num_patches"])
+        # KLaVA 템플릿: 감독 대화(run_chat)는 lm_dir의 원래 템플릿을 그대로 쓴다
+        self.chat_template = KLAVA_CHAT_TEMPLATE.read_text(encoding="utf-8")
+        # 학습한 표지 행. 로드할 때 임베딩(tied lm_head)에 쓰고, 원래 행은 감독 대화용으로 보관한다
+        self.marker_ids: list[int] = []
+        self.markers_enabled = False
+        if markers is not None:
+            ids, rows = markers
+            weight = self.lm.model.embed_tokens.weight
+            index = mx.array(ids)
+            self._base_marker_rows = mx.take(weight, index, axis=0)
+            self._marker_rows = rows.astype(weight.dtype)
+            mx.eval(self._base_marker_rows, self._marker_rows)
+            self.marker_ids = list(ids)
+            self.set_markers(True)
+
+    # -- 표지 행 ---------------------------------------------------------------------
+    def set_markers(self, on: bool) -> None:
+        """임베딩의 표지 행을 학습한 값(on) 또는 원래 값(off)으로 바꾼다."""
+        if not self.marker_ids or on == self.markers_enabled:
+            return
+        embed = self.lm.model.embed_tokens
+        if "scales" in embed: # 양자화 임베딩은 행 단위로 쓸 수 없다
+            raise RuntimeError("양자화된 임베딩에는 표지 행을 쓸 수 없다(bf16 변환본만 지원한다).")
+        weight = embed.weight
+        weight[mx.array(self.marker_ids)] = self._marker_rows if on else self._base_marker_rows
+        embed.weight = weight
+        mx.eval(embed.weight)
+        self.markers_enabled = on
 
     # -- 이미지 -------------------------------------------------------------------
     def preprocess(self, image_path: str, resize_backend: str = "numpy_aa") -> dict:
@@ -430,12 +417,13 @@ class KlavaMLXVLM:
 
     # -- 프롬프트 -------------------------------------------------------------------
     def build_prompt_ids(
-        self, prompt: str, history: Optional[list[dict]] = None, enable_thinking: bool = False
+        self, prompt: str, history: Optional[list[dict]] = None, enable_thinking: bool = True
     ) -> list[int]:
-        """이미지 임베딩과 텍스트 임베딩을 입력 순서대로 결합."""
+        """KLaVA 템플릿으로 생성 프롬프트를 렌더하고 이미지 마커를 IMAGE_TOKEN_INDEX로 바꾼다."""
         messages = build_vlm_messages(prompt, history=history)
-        text = self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True,
+        # lm_dir의 토크나이저 템플릿은 원래 EXAONE-4.0 것이므로 KLaVA 템플릿을 명시해 렌더한다
+        text = _hf_tokenizer(self.tokenizer).apply_chat_template(
+            messages, chat_template=self.chat_template, tokenize=False, add_generation_prompt=True,
             enable_thinking=enable_thinking,
         )
         return tokenizer_image_token(text, self.tokenizer)
@@ -452,7 +440,7 @@ class KlavaMLXVLM:
         history: Optional[list[dict]] = None,
         max_new_tokens: int = 128,
         temperature: float = 0.0,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
         prefill_step_size: int = 2048,
         resize_backend: str = "numpy_aa",
         sampler: Optional[Callable[[mx.array], mx.array]] = None,
@@ -642,11 +630,26 @@ def load_klava_mlx(
         ckpt_dir / "projector.safetensors",
         vision_hidden=vcfg.hidden_size, lm_hidden=lm_hidden, dtype=dtype,
     )
+    markers = load_marker_rows(ckpt_dir / MARKER_EMBEDDINGS_FILE, lm_hidden)
     if verbose:
         print(f"[klava_mlx] vision keys matched {len(rec.matched)}, "
               f"lm_hidden={lm_hidden}, lora={'on' if (lora and lora.enabled) else 'off'}")
 
     return KlavaMLXVLM(
         vision=vision, connector=connector, lm=lm, tokenizer=tokenizer, meta=meta,
-        vision_config=vcfg, lora=lora, embed_dtype=dtype,
+        vision_config=vcfg, lora=lora, embed_dtype=dtype, markers=markers,
     )
+
+
+def load_marker_rows(path: str | Path, lm_hidden: int) -> tuple[list[int], mx.array]:
+    """학습한 표지 행(token_ids, embeddings)을 읽는다. 새 형식 체크포인트에는 항상 있다."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"표지 임베딩 파일이 없다: {path}. KLaVA 템플릿으로 학습한 체크포인트만 로드할 수 있다.")
+    weights = mx.load(str(path))
+    ids = [int(i) for i in weights["token_ids"].tolist()]
+    rows = weights["embeddings"]
+    if tuple(rows.shape) != (len(ids), lm_hidden):
+        raise RuntimeError(f"표지 행 shape {tuple(rows.shape)} != ({len(ids)}, {lm_hidden}): {path}")
+    return ids, rows
