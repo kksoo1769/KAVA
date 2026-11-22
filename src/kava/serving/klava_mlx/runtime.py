@@ -6,6 +6,7 @@ torch 런타임과 같은 공개 인터페이스를 유지하며 MLX 모델을 �
 from __future__ import annotations
 
 import gc
+import json
 import os
 import queue
 import threading
@@ -24,6 +25,7 @@ from kava.paths import REPO_ROOT
 from kava.serving.protocol import StreamResult
 
 from . import MLX_SUBDIR, default_ckpt_dir, mlx_root
+from .convert import FULL_DIR_NAME
 from .model import ENDOFTURN, MARKER_EMBEDDINGS_FILE, emit_token, load_klava_mlx
 
 __all__ = ["MLXSharedRuntime", "MLXRuntimeConfig", "Job", "RESIZE_BACKEND", "MLX_SUBDIR"]
@@ -37,6 +39,18 @@ RESIZE_BACKEND = "numpy_aa"
 # 8bit는 VLM prefill(TTFT)이 torch 대비 느려 이득이 없다. bf16 하나만 지원한다.
 _MODEL_DIR_NAME = "exaone4-1.2b-bf16"
 
+
+def is_full_checkpoint(ckpt_dir: str | os.PathLike) -> bool:
+    """meta.json 의 lm_mode 가 "full" 이면 LoRA 없이 언어 모델 전체를 학습한 체크포인트다(KLaVA-2).
+
+    meta.json 이 없으면 False 를 돌려준다. 없는 파일은 validate() 가 한꺼번에 알려 준다.
+    """
+    meta_path = Path(ckpt_dir) / "meta.json"
+    if not meta_path.is_file():
+        return False
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    return meta.get("lm_mode") == "full"
+
 # torch 판이 lm.generate(top_p=0.95) 로 쓰는 값. do_sample 일 때만 적용된다.
 TOP_P = 0.95
 
@@ -48,7 +62,7 @@ class MLXRuntimeConfig:
 
     ckpt_dir: str
     model_dir: str
-    adapter_dir: str
+    adapter_dir: str | None # 전체 미세조정 체크포인트(KLaVA-2)는 어댑터가 없어 None
     prefill_step_size: int = 2048
 
     @staticmethod
@@ -62,8 +76,14 @@ class MLXRuntimeConfig:
 
         # 명시하지 않은 경로는 체크포인트 디렉터리에서 만든다
         root = mlx_root(ckpt)
-        model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(root / _MODEL_DIR_NAME)
-        adapter_dir = os.environ.get("KLAVA_MLX_ADAPTER_DIR") or str(root / "lora-mlx")
+        if is_full_checkpoint(ckpt):
+            # KLaVA-2: convert-full 로 바꾼 언어 모델 폴더를 그대로 쓰고, 얹을 어댑터는 없다
+            model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(root / FULL_DIR_NAME)
+            adapter_dir = None
+        else:
+            # KLaVA-1: 원래 EXAONE 변환본에 LoRA 어댑터를 얹는다
+            model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(root / _MODEL_DIR_NAME)
+            adapter_dir = os.environ.get("KLAVA_MLX_ADAPTER_DIR") or str(root / "lora-mlx")
 
         raw_prefill = os.environ.get("KLAVA_MLX_PREFILL_STEP")
         prefill = int(raw_prefill) if raw_prefill else 2048
@@ -80,13 +100,16 @@ class MLXRuntimeConfig:
     def validate(self) -> None:
         """없는 경로를 늦게(첫 요청에서) 터뜨리지 않고 생성자에서 바로 잡는다."""
         missing: list[str] = []
-        for label, path, needed in (
+        checks = [
             ("KLAVA_CKPT", Path(self.ckpt_dir), ["meta.json", "projector.safetensors",
                                                  "vision_encoder.safetensors", MARKER_EMBEDDINGS_FILE]),
             ("KLAVA_MLX_MODEL_DIR", Path(self.model_dir), ["config.json"]),
-            ("KLAVA_MLX_ADAPTER_DIR", Path(self.adapter_dir), ["adapter_config.json",
-                                                               "adapters.safetensors"]),
-        ):
+        ]
+        # 어댑터가 없는 전체 미세조정 체크포인트는 어댑터 폴더를 확인하지 않는다
+        if self.adapter_dir is not None:
+            checks.append(("KLAVA_MLX_ADAPTER_DIR", Path(self.adapter_dir),
+                           ["adapter_config.json", "adapters.safetensors"]))
+        for label, path, needed in checks:
             if not path.is_dir():
                 missing.append(f"{label}: 디렉터리가 없다: {path}")
                 continue
@@ -95,14 +118,23 @@ class MLXRuntimeConfig:
                     missing.append(f"{label}: {f} 가 없다: {path / f}")
         if missing:
             py = REPO_ROOT / ".venv" / "bin" / "python"
+            if self.adapter_dir is None:
+                fix = (
+                    f"  {py} -m kava.serving.klava_mlx.convert convert-full --ckpt {self.ckpt_dir} "
+                    "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n\n"
+                )
+            else:
+                fix = (
+                    f"  {py} -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
+                    f"  {py} -m kava.serving.klava_mlx.convert convert-base\n"
+                    f"  {py} -m kava.serving.klava_mlx.convert convert-lora\n"
+                    f"  {py} -m kava.serving.klava_mlx.convert verify\n\n"
+                )
             raise FileNotFoundError(
                 "MLX 런타임 아티팩트가 없어서 서버를 띄울 수 없다.\n\n"
                 "없는 것:\n  " + "\n  ".join(missing) + "\n\n"
                 "고치는 법: 아래 변환을 1회 실행한다(원본 체크포인트는 건드리지 않는다):\n"
-                f"  {py} -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
-                f"  {py} -m kava.serving.klava_mlx.convert convert-base\n"
-                f"  {py} -m kava.serving.klava_mlx.convert convert-lora\n"
-                f"  {py} -m kava.serving.klava_mlx.convert verify\n\n"
+                + fix +
                 "당장 서버가 떠야 한다면 torch 백엔드로 우회한다:\n"
                 "  KLAVA_BACKEND=torch <서버 실행 명령>\n\n"
                 "※ 자동으로 torch 로 폴백하지 않는다. 이 기계에서 torch 경로는 실측 약 60 GB "
@@ -145,12 +177,12 @@ class MLXSharedRuntime:
                 "torchvision 참조와 픽셀 원소의 최대 14.5%에서 어긋납니다."
             )
 
-        # KLaVA가 기본으로 사용하므로 어댑터를 켠 상태로 로드한다
+        # KLaVA-1은 어댑터를 켠 상태로 로드하고, 어댑터가 없는 KLaVA-2는 언어 모델만 로드한다
         self.vlm = load_klava_mlx(
             lm_dir=self.config.model_dir,
             ckpt_dir=self.config.ckpt_dir,
             adapter_path=self.config.adapter_dir,
-            enable_lora=True,
+            enable_lora=self.config.adapter_dir is not None,
             dtype=mx.bfloat16,
             verbose=False,
         )

@@ -394,6 +394,87 @@ def cmd_convert_base(args) -> int:
     return 0
 
 
+# convert-full
+FULL_DIR_NAME = "klava-lm-bf16"
+
+
+def out_dir_for_full(ckpt: str | os.PathLike | None = None) -> Path:
+    """<ckpt>/mlx/klava-lm-bf16. 이름은 runtime이 찾는 폴더 이름과 맞아야 한다."""
+    return mlx_root(ckpt) / FULL_DIR_NAME
+
+
+def cmd_convert_full(args) -> int:
+    """전체 미세조정한 언어 모델(language_model.safetensors)을 MLX bf16 폴더로 바꾼다.
+
+    KLaVA-2는 LoRA 어댑터가 없고, 학습한 언어 모델 전체가 fp32로 저장되어 있다.
+    텐서 이름과 크기는 MLX의 EXAONE-4 모델과 같으므로 이름은 그대로 두고
+    dtype만 bf16으로 바꾼다. 설정과 토크나이저 파일은 기반 모델 폴더에서 복사한다.
+    """
+    _hr("convert-full: bf16" + ("  [DRY RUN]" if args.dry_run else ""))
+
+    ckpt = Path(args.ckpt).expanduser()
+    src = ckpt / "language_model.safetensors"
+    base = Path(args.base).expanduser()
+    out_dir = Path(args.out).expanduser() if args.out else out_dir_for_full(ckpt)
+    print(f"원본 가중치     : {src}")
+    print(f"설정, 토크나이저: {base}")
+    print(f"출력 경로       : {out_dir}")
+
+    if not src.is_file():
+        print(f"\n중단: 원본 가중치가 없다: {src}")
+        return 1
+    if not (base / "config.json").is_file():
+        print(f"\n중단: 기반 모델 폴더에 config.json 이 없다: {base}")
+        return 1
+    if out_dir.exists():
+        print(f"\n중단: 출력 경로가 이미 있다. 지우고 다시 실행한다: {out_dir}")
+        return 2
+
+    # fp32(4바이트)를 bf16(2바이트)으로 바꾸므로 원본의 절반 정도가 된다
+    projected = estimate_output_bytes(src.stat().st_size // 2)
+    print("\n디스크 가드")
+    ok, report = disk_guard(out_dir, projected, args.min_free_gb, label="bf16")
+    print(report)
+    if args.dry_run:
+        print("\nDRY RUN: 여기서 멈춘다. 가중치는 읽지도 쓰지도 않았다.")
+        return 0
+    if not ok:
+        print("\n중단: 디스크 가드 거부.")
+        return 2
+
+    import mlx.core as mx # noqa: PLC0415
+
+    weights = mx.load(str(src))
+    # EXAONE-4는 출력층(lm_head)이 입력 임베딩 행렬을 그대로 다시 쓴다(tie_word_embeddings).
+    # 체크포인트에는 둘 다 저장되어 있으니, 정말 같은지 확인한 뒤 lm_head를 뺀다.
+    head = weights.pop("lm_head.weight")
+    if not mx.array_equal(head, weights["model.embed_tokens.weight"]).item():
+        print("\n중단: lm_head.weight 와 model.embed_tokens.weight 가 다르다. 묶인 가중치가 아니다.")
+        return 3
+    del head
+
+    weights = {key: value.astype(mx.bfloat16) for key, value in weights.items()}
+    out_dir.mkdir(parents=True)
+    mx.save_safetensors(str(out_dir / "model.safetensors"), weights, metadata={"format": "mlx"})
+    print(f"\n저장: model.safetensors, 텐서 {len(weights)}개")
+
+    print("\n설정과 토크나이저 복사")
+    for name in ("config.json", "generation_config.json", *TOKENIZER_FILES):
+        if (base / name).is_file():
+            shutil.copyfile(base / name, out_dir / name)
+            print(f"  복사 {name}")
+
+    print("\n토크나이저 검증")
+    problems = verify_tokenizer(out_dir)
+    if problems:
+        print("검증 실패:")
+        for p in problems:
+            print("  -", p)
+        return 3
+    print("\n완료:", out_dir)
+    return 0
+
+
 # PEFT와 MLX의 행렬 배치가 달라 LoRA 가중치를 전치한다
 PEFT_PREFIX = "base_model.model.model."
 LORA_KEY_RE_SRC = r"^model\.layers\.(\d+)\.(self_attn|mlp)\.(q|k|v|o|gate|up|down)_proj\.lora_[ab]$"
@@ -802,6 +883,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="로컬 스냅샷이 없을 때 허브에서 받는 것을 허용한다. 기본은 거부다"
                          "(2.4 GiB 를 다시 받을 여유가 없다).")
     cb.set_defaults(func=cmd_convert_base)
+
+    # 전체 미세조정 언어 모델 변환
+    cf = _common(sub.add_parser(
+        "convert-full",
+        help="전체 미세조정한 KLaVA 언어 모델을 MLX bf16 포맷으로 변환",
+        description="<ckpt>/language_model.safetensors 를 <ckpt>/mlx/klava-lm-bf16/ 로 변환한다.",
+    ))
+    cf.add_argument("--ckpt", default=str(DEFAULT_CKPT),
+                    help="language_model.safetensors 가 있는 체크포인트 디렉터리. "
+                         "기본값은 KLAVA_CKPT 또는 저장소 기본 체크포인트.")
+    cf.add_argument("--base", required=True,
+                    help="config.json 과 토크나이저 파일을 가져올 EXAONE-4.0-1.2B 폴더 "
+                         "(예: convert-base 결과 폴더)")
+    cf.add_argument("--out", default=None, help="출력 경로 (기본: <ckpt>/mlx/klava-lm-bf16)")
+    cf.set_defaults(func=cmd_convert_full)
 
     # LoRA 검증
     cl = _common(sub.add_parser(
