@@ -70,11 +70,19 @@ def build_vlm_messages(prompt: str, history: list[dict] | None = None, num_image
     return messages
 
 
-def split_thinking(text: str, enable_thinking: bool) -> dict:
-    """생성 결과를 답변과 추론으로 나눈다. 생성 프롬프트가 <think>\\n으로 끝나므로 </think> 앞이 추론이다."""
+def split_thinking(text: str, enable_thinking: bool, finished: bool = False) -> dict:
+    """생성 결과를 답변과 추론으로 나눈다. 생성 프롬프트가 <think>\\n으로 끝나므로 </think> 앞이 추론이다.
+
+    finished 는 모델이 종료 토큰으로 스스로 턴을 끝냈는지다. </think> 가 없을 때 이 값이 참이면
+    추론 칸에 바로 답을 쓴 것(짧은 인사 등)이라 전체를 답으로 보고, 거짓이면 추론이 토큰 한도를 모두 쓴 것이다.
+    think_closed 는 답을 얻었는지를 뜻한다(에이전트는 거짓이면 질문을 줄여 달라고 안내한다).
+    """
     if not enable_thinking:
         return {"response": text.strip(), "reasoning": "", "think_closed": True}
     reasoning, sep, answer = text.partition("</think>")
-    if not sep: # 추론이 토큰 한도를 모두 쓴 경우
+    if not sep:
+        if finished: # 추론 없이 답하고 턴을 끝낸 경우
+            return {"response": text.strip(), "reasoning": "", "think_closed": True}
+        # 추론이 토큰 한도를 모두 쓴 경우
         return {"response": "", "reasoning": reasoning.strip(), "think_closed": False}
     return {"response": answer.strip(), "reasoning": reasoning.strip(), "think_closed": True}

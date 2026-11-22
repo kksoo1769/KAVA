@@ -32,7 +32,8 @@ class SharedRuntime:
     """EXAONE을 한 번만 로드하여 KLaVA(adapter on)와 Supervisor(adapter off)에 공유"""
     def __init__(self, ckpt_dir, device=None):
         device = resolve_device(device)
-        # 감독 대화(adapter off)는 원래 EXAONE-4.0 템플릿, KLaVA 요청은 KLaVA 템플릿을 쓴다
+        # KLaVA 요청은 KLaVA 템플릿을 쓴다. 감독 대화는 KLaVA-1이면 원래 EXAONE-4.0 템플릿,
+        # KLaVA-2(전체 미세조정)이면 KLaVA 템플릿을 쓴다(이유는 klava_mlx/runtime.py 의 run_chat 참고)
         self.tokenizer = load_tokenizer()
         self.vlm_tokenizer = load_klava_tokenizer()
         self.vlm, self.meta = load_vlm_for_inference(
@@ -136,7 +137,9 @@ class SharedRuntime:
 
         torch 백엔드는 토큰 스트리밍을 지원하지 않아 on_token을 사용하지 않는다.
         """
-        encoded = self.tokenizer.apply_chat_template(
+        # 어댑터가 없는 KLaVA-2는 학습한 KLaVA 템플릿, 어댑터를 끄는 KLaVA-1은 원래 템플릿을 쓴다
+        chat_tokenizer = self.vlm_tokenizer if self.meta.get("lm_mode") == "full" else self.tokenizer
+        encoded = chat_tokenizer.apply_chat_template(
             messages, tools=tools, enable_thinking=enable_thinking,
             add_generation_prompt=True, return_tensors="pt", return_dict=True
         ).to(self.device)
@@ -158,16 +161,11 @@ class SharedRuntime:
         
         # 프롬프트를 제외한 새 토큰들만 slicing
         new_tokens = out[0, input_ids.shape[1]:]
+        # 종료 토큰이 나왔으면 모델이 스스로 턴을 끝낸 것이다(한도로 멈추면 나오지 않는다)
+        eot = self.tokenizer.convert_tokens_to_ids("[|endofturn|]")
+        finished = bool((new_tokens == eot).any())
         text = self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
-
-        # 답변, 추론 과정을 명시적으로 분리해 반환
-        if not enable_thinking:
-            return {"response": text, "reasoning": "", "think_closed": True}
-        
-        reasoning, sep, answer = text.partition("</think>")
-        if not sep: # 사고 과정이 토큰을 모두 사용하는 경우
-            return {"response": "", "reasoning": reasoning.strip(), "think_closed": False}
-        return {"response": answer.strip(), "reasoning": reasoning.strip(), "think_closed": True}
+        return split_thinking(text, enable_thinking, finished=finished)
         
     @property
     def lm(self):

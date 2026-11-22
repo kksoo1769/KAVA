@@ -244,6 +244,7 @@ class MLXSharedRuntime:
         """요청에 따라 LoRA 어댑터와 학습한 표지 행을 함께 켜거나 끄는 컨텍스트.
 
         끄면 감독 대화가 원래 EXAONE을 쓰도록 표지 행도 원래 값으로 되돌린다.
+        KLaVA-2는 어댑터가 없고 언어 모델에 학습한 표지 행이 이미 들어 있어 바뀌는 것이 없다.
         """
         lora = self.vlm.lora
         prev_lora = lora.enabled if lora is not None else None
@@ -406,10 +407,18 @@ class MLXSharedRuntime:
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """LoRA를 끄고 Supervisor 요청을 처리."""
+        """Supervisor(텍스트) 요청을 처리.
+
+        KLaVA-2(어댑터 없음)는 이미지 경로와 같은 KLaVA 템플릿을 쓴다. 학습한 형식과 같고, 에이전트 입력
+        50문항 실측(2026-11, think 켬)에서 원래 EXAONE 템플릿과 두 문항 차이로 비슷했다.
+        KLaVA-1은 어댑터를 꺼서 원래 EXAONE으로 답하므로 원래 EXAONE-4.0 템플릿을 쓴다.
+        """
+        # None 이면 lm_dir 토크나이저에 든 원래 EXAONE-4.0 템플릿을 쓴다
+        template = self.vlm.chat_template if self.config.adapter_dir is None else None
         prompt_ids = self.tokenizer.apply_chat_template(
             messages,
             tools=tools,
+            chat_template=template,
             enable_thinking=enable_thinking,
             add_generation_prompt=True,
             tokenize=True,
@@ -421,17 +430,11 @@ class MLXSharedRuntime:
                 prompt_ids, max_new_tokens, temperature, on_token=on_token
             )
 
+        # 종료 토큰으로 멈췄으면 마지막 토큰이 종료 토큰이다(한도로 멈추면 아니다)
+        finished = bool(token_ids) and token_ids[-1] in self.tokenizer.eos_token_ids
         # 프롬프트를 제외한 새 토큰들만 slicing: MLX 는 애초에 새 토큰만 준다.
         text = self._decode(token_ids)
-
-        # 답변과 추론 과정을 분리해 반환한다
-        if not enable_thinking:
-            return {"response": text, "reasoning": "", "think_closed": True}
-
-        reasoning, sep, answer = text.partition("</think>")
-        if not sep: # 사고 과정이 토큰을 모두 사용하는 경우
-            return {"response": "", "reasoning": reasoning.strip(), "think_closed": False}
-        return {"response": answer.strip(), "reasoning": reasoning.strip(), "think_closed": True}
+        return split_thinking(text, enable_thinking, finished=finished)
 
     def _generate_chat_ids(
         self,
