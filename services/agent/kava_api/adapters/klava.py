@@ -8,6 +8,8 @@ from kava_api.adapters.screen import THINK_OVERFLOW_MESSAGE, ScreenTextGuard
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8001"
 DEFAULT_TIMEOUT = 120
+# 준비 상태 확인은 웹이 10초마다 3초 제한으로 부르므로 그보다 짧게 기다린다
+READY_TIMEOUT = 2
 
 
 class KLaVAError(RuntimeError):
@@ -114,6 +116,14 @@ class KLaVAClient:
             "enable_thinking": enable_thinking,
             "stream": True,
         })
+
+    def is_ready(self) -> bool:
+        """추론 서버의 /readyz가 준비됨(200)으로 답하는지 확인한다. 연결이 안 되면 거짓이다."""
+        try:
+            response = requests.get(f"{self.base_url}/readyz", timeout=READY_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return False
+        return response.status_code == 200
 
     def _post(self, path: str, payload: dict) -> str:
         url = f"{self.base_url}{path}"

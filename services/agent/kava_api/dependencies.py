@@ -49,6 +49,10 @@ class KLaVAPort(Protocol):
         """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""
         ...
 
+    def is_ready(self) -> bool:
+        """추론 서버가 요청을 받을 준비가 됐는지 확인한다(에이전트 /readyz가 쓴다)."""
+        ...
+
 class OCRPort(Protocol):
     """그래프가 OCR에 원하는 것을 담고, 실패 시 빈 dict를 반환한다."""
     def run(self, mode: str, img_path: str) -> dict: ...
@@ -118,6 +122,9 @@ def build_default_dependencies(settings: AgentSettings | None = None) -> AgentDe
     return AgentDependencies(
         klava=klava_adapter.KLaVAClient(base_url=resolved.klava_url, timeout=resolved.klava_timeout),
         ocr=ocr_adapter.VisionOCRClient(binary_path=resolved.ocr_binary_path, timeout=resolved.ocr_timeout),
-        text_model=ChatEXAONE(temperature=resolved.temperature).bind_tools(tools),
+        # 텍스트 경로도 이미지 경로와 같은 추론 서버(KAVA_KLAVA_URL)의 /chat 을 부른다
+        text_model=ChatEXAONE(
+            url=f"{resolved.klava_url.rstrip('/')}/chat", temperature=resolved.temperature,
+        ).bind_tools(tools),
         tools=tools,
     )

@@ -29,6 +29,7 @@ def build_default_service(settings: AgentSettings) -> TurnService:
         backend=GraphBackend(deps, recursion_limit=settings.recursion_limit),
         assets=LocalAssetStore(Path(settings.asset_dir)),
         max_turns=settings.max_turns,
+        inference_ready=deps.klava.is_ready,
     )
 
 
@@ -60,6 +61,8 @@ def create_app(
     # lifespan 실행 전의 준비 상태
     app.state.service = None
     app.state.ready = False
+    # 업로드 엔드포인트가 Origin 헤더를 검사할 때 CORS와 같은 허용 목록을 쓴다
+    app.state.allowed_origins = frozenset(resolved.cors_origins)
 
     app.add_middleware(
         CORSMiddleware,

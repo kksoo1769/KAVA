@@ -9,11 +9,12 @@ from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from kava_api.adapters.klava import iter_sse_events
+from kava_api.adapters.klava import DEFAULT_BASE_URL, iter_sse_events
 from kava_api.adapters.screen import THINK_OVERFLOW_MESSAGE, ScreenTextGuard
 
 
-CHAT_URL = "http://127.0.0.1:8001/chat"
+# 기본 주소다. 에이전트 서버는 KAVA_KLAVA_URL 로 바꾼 주소를 build_default_dependencies 에서 넘긴다.
+CHAT_URL = f"{DEFAULT_BASE_URL}/chat"
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 

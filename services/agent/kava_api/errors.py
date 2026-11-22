@@ -47,6 +47,21 @@ class AssetTooLarge(KAVAError):
     code = "asset_too_large"
     status_code = 413 # 본문이 너무 큼
 
+class InvalidRequest(KAVAError):
+    """FastAPI 입력 검증 밖에서 직접 확인한 요청 형식 에러(검증 오류와 같은 코드를 쓴다)."""
+    code = "invalid_request"
+    status_code = 422
+
+class LengthRequired(KAVAError):
+    """본문 크기(Content-Length)를 알리지 않은 업로드 에러."""
+    code = "length_required"
+    status_code = 411 # 본문 길이 헤더가 필요함
+
+class ForbiddenOrigin(KAVAError):
+    """허용하지 않은 웹 페이지(출처)에서 보낸 업로드 에러."""
+    code = "forbidden_origin"
+    status_code = 403 # 요청을 이해했지만 허용하지 않음
+
 
 def public_detail(exc: KAVAError) -> str:
     """오류 상태에 맞춰 외부에 공개할 문구를 반환."""

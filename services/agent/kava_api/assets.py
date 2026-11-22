@@ -15,9 +15,14 @@ ALLOWED_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"})
 # 경로로 해석되면 base_dir 밖을 가리킬 수 있는 문자들.
 FORBIDDEN_IN_ID = ("/", "\\", "\0", "..")
 
+# 업로드 이미지 한 장의 기본 최대 크기
+DEFAULT_MAX_BYTES = 20 * 1024 * 1024
+
 
 class AssetStore(Protocol):
     """이미지 id를 실제 경로로 변환. 같은 id는 언제나 같은 경로로 돌아와야 한다."""
+
+    max_bytes: int # 업로드 엔드포인트가 본문을 읽기 전에 크기를 확인할 때 쓴다
 
     def save(self, filename: str, data: bytes) -> ImageRef:
         """업로드 바이트를 저장하고 새 id가 붙은 ImageRef를 반환."""
@@ -34,7 +39,7 @@ class LocalAssetStore:
         self,
         base_dir: Path | str,
         *,
-        max_bytes: int = 20 * 1024 * 1024,
+        max_bytes: int = DEFAULT_MAX_BYTES,
         max_pixels: int = 40_000_000, # 8000x5000 사진까지는 통과하는 크기
     ) -> None:
         self.base_dir = Path(base_dir).expanduser().resolve()

@@ -1,6 +1,6 @@
 """한 턴의 처리 흐름."""
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
 from kava_api.assets import AssetStore
@@ -40,11 +40,13 @@ class TurnService:
         max_turns: int,
         *,
         replay_size: int = 16,
+        inference_ready: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
         self._backend = backend
         self._assets = assets
         self._max_turns = max_turns
+        self._inference_ready = inference_ready
         self._replies: OrderedDict[tuple[str, str], TurnView] = OrderedDict()
         self._replay_size = replay_size
 
@@ -52,6 +54,10 @@ class TurnService:
     def assets(self) -> AssetStore:
         """업로드 엔드포인트가 쓰는 자산 저장소."""
         return self._assets
+
+    def inference_ready(self) -> bool:
+        """추론 서버가 준비됐는지 확인. 확인 방법을 받지 않았으면(테스트용 조립) 준비된 것으로 본다."""
+        return self._inference_ready is None or self._inference_ready()
 
     async def stream_turn(
         self,
