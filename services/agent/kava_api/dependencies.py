@@ -33,7 +33,7 @@ class KLaVAPort(Protocol):
         prompt: str,
         history: list[dict] | None = None,
         temperature: float = 0.,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ) -> str: ...
 
@@ -43,7 +43,7 @@ class KLaVAPort(Protocol):
         prompt: str,
         history: list[dict] | None = None,
         temperature: float = 0.,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ) -> Iterator[str | klava_adapter.StreamResult]:
         """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""

@@ -7,13 +7,28 @@ import os
 
 import torch
 from safetensors.torch import load_file
+from transformers import StoppingCriteria, StoppingCriteriaList
 from kava.ckpt import load_meta
 from kava.device import resolve_device
 from kava.model_vlm import MARKER_EMBEDDINGS_FILE, build_vlm, load_marker_embeddings, IMAGE_TOKEN_INDEX
 from kava.vision.siglip2 import Siglip2Config, build_siglip2_processor, siglip2_preprocess
 from kava.data.tokenizer import load_klava_tokenizer, marker_token_ids
 from kava.data.vlm import tokenizer_image_token
-from kava.eval.vlm_prompt import build_vlm_messages, split_thinking # noqa: F401 (서빙이 여기서 import한다)
+from kava.eval.vlm_prompt import (  # noqa: F401 (서빙이 split_thinking 을 여기서 import한다)
+    build_vlm_messages, generation_budget, is_repeating, split_thinking,
+)
+
+
+class LoopStoppingCriteria(StoppingCriteria):
+    """새로 생성한 토큰이 반복 고리(is_repeating)에 빠지면 생성을 멈춘다."""
+
+    def __init__(self, prompt_len: int = 0):
+        # input_ids 로 생성하면 프롬프트가 앞에 붙어 오고, inputs_embeds 로 생성하면 새 토큰만 온다
+        self.prompt_len = prompt_len
+
+    def __call__(self, input_ids, scores, **kwargs):
+        looped = is_repeating(input_ids[0, self.prompt_len:].tolist())
+        return torch.full((input_ids.shape[0],), looped, dtype=torch.bool, device=input_ids.device)
 
 
 def load_checkpoint_weights(vlm, ckpt_dir: str, meta: dict, marker_ids: list[int] | None = None,
@@ -110,11 +125,13 @@ def generate_text(
     vlm, tokenizer, image_path, prompt,
     siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
     device=None, history: list[dict] | None = None, return_finished: bool = False,
+    max_text_len: int | None = None, stop_on_loop: bool = False,
 ):
     """이미지(1장 또는 경로 목록)와 완결된 대화 history로 다음 assistant 응답을 생성한다.
 
     think를 켜면(기본) 반환 텍스트는 "추론 </think> 답변" 형태다. split_thinking으로 나눈다.
     return_finished 를 켜면 (텍스트, 종료 토큰으로 끝났는지)를 돌려준다(서빙이 split_thinking 에 넘긴다).
+    서빙은 max_text_len(학습 길이)과 stop_on_loop(반복 고리에서 멈춤)도 켠다. 평가는 기본값(끔)으로 부른다.
     """
     device = resolve_device(device)
     if max_new_tokens <= 0:
@@ -147,6 +164,9 @@ def generate_text(
                 "오래된 대화 턴을 줄여 주세요."
             )
         max_new_tokens = min(max_new_tokens, remaining)
+    if max_text_len is not None:
+        # ids 는 이미지 자리를 1토큰으로 센 텍스트 토큰이라 학습의 max_len 과 같은 기준이다
+        max_new_tokens = generation_budget(max_new_tokens, len(ids))
 
     eot = tokenizer.convert_tokens_to_ids("[|endofturn|]")
     gen = lm.generate(
@@ -156,6 +176,7 @@ def generate_text(
         top_p=0.95 if temperature > 0 else None,
         eos_token_id=eot,
         pad_token_id=tokenizer.pad_token_id,
+        stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria()]) if stop_on_loop else None,
     )
     # inputs_embeds 경로의 generate는 새 토큰만 반환한다.
     out = tokenizer.decode(gen[0], skip_special_tokens=True).strip()

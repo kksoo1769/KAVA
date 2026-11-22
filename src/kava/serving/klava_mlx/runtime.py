@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 import mlx.core as mx
 
-from kava.eval.vlm_prompt import split_thinking
+from kava.eval.vlm_prompt import TRAIN_MAX_TEXT_LEN, generation_budget, is_repeating, split_thinking
 from kava.paths import REPO_ROOT
 from kava.serving.protocol import StreamResult
 
@@ -370,7 +370,7 @@ class MLXSharedRuntime:
         img_path: str,
         prompt: str,
         temperature: float = 0.1,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         history: list[dict] | None = None,
         enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
@@ -394,6 +394,8 @@ class MLXSharedRuntime:
                 resize_backend=RESIZE_BACKEND,
                 sampler=self._sampler(temperature),
                 on_token=on_token,
+                max_text_len=TRAIN_MAX_TEXT_LEN,
+                stop_on_loop=True,
             )
         # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length" 다
         return split_thinking(out.text, enable_thinking, finished=out.finish_reason == "stop")
@@ -404,7 +406,7 @@ class MLXSharedRuntime:
         messages: list[dict],
         tools: list[dict] | None = None,
         temperature: float = 0.1,
-        max_new_tokens: int = 4096,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
@@ -425,6 +427,7 @@ class MLXSharedRuntime:
             tokenize=True,
         )
         prompt_ids = [int(t) for t in prompt_ids]
+        max_new_tokens = generation_budget(max_new_tokens, len(prompt_ids))
 
         with self._adapter(False):
             token_ids = self._generate_chat_ids(
@@ -468,6 +471,8 @@ class MLXSharedRuntime:
                 # 콜백이 죽어도 생성은 계속한다(model.emit_token docstring 참고).
                 if not emit_token(on_token, resp.text):
                     on_token = None
+            if is_repeating(token_ids):
+                break # 같은 조각을 되풀이하면 한도까지 가지 않고 멈춘다(마지막 토큰이 종료 토큰이 아니게 된다)
         return token_ids
 
     # 진단 정보

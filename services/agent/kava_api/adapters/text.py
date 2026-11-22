@@ -65,7 +65,7 @@ class ChatEXAONE(BaseChatModel):
     """'/chat' 앤드포인트를 사용하는 LangChain 기반 chat model"""
     url: str = CHAT_URL
     temperature: float = 0.1
-    max_new_tokens: int = 16384
+    max_new_tokens: int = 8192 # 학습 길이. 서버가 프롬프트 길이만큼 줄인다
     timeout: float = 600.
     # think를 켜면 도구 선택과 도구 결과 사용이 좋아진다(2026-11 실측, KLaVA-2 50문항 37점에서 47점)
     enable_thinking: bool = True

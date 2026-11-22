@@ -12,11 +12,15 @@ from typing import Callable
 import gc
 import torch
 from peft import PeftModel
+from transformers import StoppingCriteriaList
 
 
 from kava.data.tokenizer import load_klava_tokenizer, load_tokenizer, marker_token_ids
 from kava.device import resolve_device
-from kava.eval.vlm_generate import load_vlm_for_inference, generate_text, split_thinking
+from kava.eval.vlm_generate import (
+    LoopStoppingCriteria, generate_text, generation_budget, load_vlm_for_inference, split_thinking,
+)
+from kava.eval.vlm_prompt import TRAIN_MAX_TEXT_LEN
 from kava.serving.protocol import StreamResult
 from kava.vision.siglip2 import build_siglip2_processor
 
@@ -108,7 +112,7 @@ class SharedRuntime:
     def run_vlm(
         self,
         img_path: str, prompt: str,
-        temperature: float = .1, max_new_tokens: int = 2048,
+        temperature: float = .1, max_new_tokens: int = 8192,
         history: list[dict] | None = None,
         enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
@@ -123,14 +127,14 @@ class SharedRuntime:
             siglip_proc=self.processor,
             max_new_tokens=max_new_tokens, temperature=temperature,
             device=self.device, history=history, enable_thinking=enable_thinking,
-            return_finished=True,
+            return_finished=True, max_text_len=TRAIN_MAX_TEXT_LEN, stop_on_loop=True,
         )
         return split_thinking(text, enable_thinking, finished=finished)
 
     def run_chat(
         self,
         messages: list[dict], tools: list[dict] | None = None,
-        temperature: float = .1, max_new_tokens: int = 4096,
+        temperature: float = .1, max_new_tokens: int = 8192,
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
@@ -145,6 +149,7 @@ class SharedRuntime:
             add_generation_prompt=True, return_tensors="pt", return_dict=True
         ).to(self.device)
         input_ids, attn_mask = encoded["input_ids"], encoded["attention_mask"]
+        max_new_tokens = generation_budget(max_new_tokens, input_ids.shape[1])
         do_sample = temperature > 0
 
         adapter_off = (self.lm.disable_adapter() if isinstance(self.lm, PeftModel) else nullcontext())
@@ -157,7 +162,9 @@ class SharedRuntime:
                 do_sample=do_sample, temperature=temperature if do_sample else None,
                 top_p=.95 if do_sample else None,
                 eos_token_id=self.tokenizer.convert_tokens_to_ids("[|endofturn|]"),
-                pad_token_id=self.tokenizer.pad_token_id
+                pad_token_id=self.tokenizer.pad_token_id,
+                # 반복 고리에 빠지면 한도까지 가지 않고 멈춘다
+                stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria(input_ids.shape[1])]),
             )
         
         # 프롬프트를 제외한 새 토큰들만 slicing

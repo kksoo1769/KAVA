@@ -70,6 +70,40 @@ def build_vlm_messages(prompt: str, history: list[dict] | None = None, num_image
     return messages
 
 
+# 학습 최대 길이(kava.train.vlm_config 의 max_len, DPO 의 --max-len). 텍스트 토큰 기준이고 이미지 자리는 1토큰이다.
+# 서빙은 프롬프트와 생성을 합쳐 이 길이를 넘기지 않는다.
+TRAIN_MAX_TEXT_LEN = 8192
+
+# 반복 고리 감지 기준: 마지막 LOOP_MIN_SPAN 토큰 이상이 LOOP_MAX_PERIOD 토큰 이하의 같은 조각을 되풀이하면 고리다.
+# 2026-11 저장된 생성 결과 940개에서 실제 고리 3개만 잡고 정상 답은 하나도 잡지 않았다.
+LOOP_MAX_PERIOD = 32
+LOOP_MIN_SPAN = 64
+
+
+def is_repeating(token_ids: list[int]) -> bool:
+    """생성한 토큰의 끝이 짧은 조각의 되풀이(반복 고리)인지 확인한다."""
+    n = len(token_ids)
+    for period in range(1, LOOP_MAX_PERIOD + 1):
+        span = LOOP_MIN_SPAN + period
+        if n < span:
+            break
+        tail = token_ids[n - span:]
+        # 한 조각만큼 밀어도 같으면 그 길이의 조각이 계속 되풀이된 것이다
+        if tail[period:] == tail[:-period]:
+            return True
+    return False
+
+
+def generation_budget(max_new_tokens: int, n_prompt_text: int) -> int:
+    """학습 최대 길이에 맞춰 새로 생성할 토큰 수를 줄인다. 프롬프트가 이미 넘으면 오류를 낸다."""
+    remaining = TRAIN_MAX_TEXT_LEN - n_prompt_text
+    if remaining < 1:
+        raise ValueError(
+            f"대화가 학습 길이({TRAIN_MAX_TEXT_LEN}토큰)를 넘었습니다. 오래된 대화 턴을 줄여 주세요."
+        )
+    return min(int(max_new_tokens), remaining)
+
+
 def split_thinking(text: str, enable_thinking: bool, finished: bool = False) -> dict:
     """생성 결과를 답변과 추론으로 나눈다. 생성 프롬프트가 <think>\\n으로 끝나므로 </think> 앞이 추론이다.
 

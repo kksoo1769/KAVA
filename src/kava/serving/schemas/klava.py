@@ -15,7 +15,7 @@ class KLaVARequest(BaseModel):
     prompt: str
     history: list[KLaVAHistoryMessage] | None = None
     temperature: float = 0.1
-    max_new_tokens: int = 4096
+    max_new_tokens: int = 8192 # 학습 길이. 서버가 프롬프트 길이만큼 줄인다
     enable_thinking: bool = True # KLaVA 템플릿의 기본(EXAONE-4.5 규칙)
     # True이면 응답을 SSE로 전달한다
     stream: bool = False

@@ -61,7 +61,7 @@ class KLaVAClient:
         prompt: str,
         history: list[dict] | None = None,
         temperature: float = .1,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ):
         """이미지 전체를 보고 답."""
@@ -81,7 +81,7 @@ class KLaVAClient:
         bbox: list[float],
         history: list[dict] | None = None,
         temperature: float = .1,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ):
         """bbox 영역만 보고 답."""
@@ -101,7 +101,7 @@ class KLaVAClient:
         prompt: str,
         history: list[dict] | None = None,
         temperature: float = .1,
-        max_new_tokens: int = 2048,
+        max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ):
         """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""
