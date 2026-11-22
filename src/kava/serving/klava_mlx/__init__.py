@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from kava.paths import REPO_ROOT
+from kava.paths import DEFAULT_KLAVA_CKPT
 
 __all__ = [
     "preprocess", "vision", "model", "convert",
@@ -15,13 +15,10 @@ __all__ = [
 # 체크포인트를 바꾸면 해당 MLX 변환 결과도 함께 선택된다
 MLX_SUBDIR = "mlx"
 
-# 서버 설정과 같은 기본 체크포인트 경로
-_DEFAULT_CKPT_PARTS = ("runs", "klava_instruct_784_r64", "ckpts", "fin")
-
 
 def default_ckpt_dir() -> str:
     """KLAVA_CKPT 가 있으면 그것, 없으면 저장소 기본 체크포인트 경로."""
-    return os.environ.get("KLAVA_CKPT") or str(REPO_ROOT.joinpath(*_DEFAULT_CKPT_PARTS))
+    return os.environ.get("KLAVA_CKPT") or str(DEFAULT_KLAVA_CKPT)
 
 
 def mlx_root(ckpt_dir: str | os.PathLike | None = None) -> Path:

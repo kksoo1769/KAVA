@@ -65,11 +65,6 @@ class MLXRuntimeConfig:
     adapter_dir: str | None # 전체 미세조정 체크포인트(KLaVA-2)는 어댑터가 없어 None
     prefill_step_size: int = 2048
 
-    @staticmethod
-    def default_ckpt_dir() -> str:
-        # KLAVA_CKPT 를 보지 않는 "저장소 기본값"이어야 한다(from_env 가 순서를 정한다).
-        return str(REPO_ROOT / "runs" / "klava_instruct_784_r64" / "ckpts" / "fin")
-
     @classmethod
     def from_env(cls, ckpt_dir: str | os.PathLike | None = None) -> "MLXRuntimeConfig":
         ckpt = str(ckpt_dir) if ckpt_dir is not None else default_ckpt_dir()

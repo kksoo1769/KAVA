@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from kava.serving.protocol import SharedRuntimeProtocol
-from kava.paths import repo_path
+from kava.paths import DEFAULT_KLAVA_CKPT
 
 
 # KLAVA_DEVICE는 torch 디바이스 선택에 사용하므로 백엔드 설정과 분리한다
@@ -30,7 +30,7 @@ class KLaVASettings:
                 f"허용: {list(BACKENDS)} (기본 {DEFAULT_BACKEND})."
             )
         return cls(
-            ckpt_dir=os.environ.get("KLAVA_CKPT", repo_path("runs", "klava_instruct_784_r64", "ckpts", "fin")),
+            ckpt_dir=os.environ.get("KLAVA_CKPT") or str(DEFAULT_KLAVA_CKPT),
             device=os.environ.get("KLAVA_DEVICE") or None,
             backend=backend,
         )
