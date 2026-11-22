@@ -30,7 +30,7 @@ IMAGE_STD = (0.5, 0.5, 0.5)
 RESCALE_FACTOR = 0.00392156862745098 # preprocessor_config.json (= 1/255)
 MAX_RESIZE_TEMP_BYTES = 64 << 20
 
-# D3. 목표 크기
+# 패치 수 상한(max_num_patches)에 맞춘 목표 크기
 def get_image_size_for_max_num_patches(
     image_height: int,
     image_width: int,
@@ -63,7 +63,7 @@ def get_image_size_for_max_num_patches(
     return target_height, target_width
 
 
-# D4와 D11에서 같은 리샘플러를 사용한다
+# 이미지 리사이즈와 위치 임베딩 크기 조정(vision.py)이 같은 리샘플러를 사용한다
 def aa_bilinear_weights(in_size: int, out_size: int) -> tuple[np.ndarray, np.ndarray]:
     """1차원 antialias bilinear 계수를 계산."""
     if in_size <= 0 or out_size <= 0:
@@ -161,7 +161,7 @@ def _resize_uint8_numpy_aa(image_chw_u8: np.ndarray, out_h: int, out_w: int) -> 
     return x.astype(np.uint8)
 
 
-# D7과 D8 패치 추출 및 패딩
+# 패치 추출 및 패딩
 def convert_image_to_patches(image_chw: np.ndarray, patch_size: int) -> np.ndarray:
     """CHW 이미지를 패치 배열로 변환."""
     num_channels, image_height, image_width = image_chw.shape
@@ -340,7 +340,7 @@ def _selftest() -> int:
             ok = False
         print(f"  {status} {ih}x{iw}: {oh}x{ow}   max|mine-PIL| = {err:.3e}")
 
-    print("\n[4] 패치 순서 (D7): 768 벡터 안에서 채널이 가장 빠르게 변해야 한다")
+    print("\n[4] 패치 순서: 768 벡터 안에서 채널이 가장 빠르게 변해야 한다")
     # C=3, H=W=32 (=2x2 패치). 값 = c*1_000_000 + y*1000 + x 로 유일하게 식별한다.
     c_idx, y_idx, x_idx = np.meshgrid(
         np.arange(3), np.arange(32), np.arange(32), indexing="ij"
@@ -366,7 +366,7 @@ def _selftest() -> int:
             ok = False
         print(f"  {'OK  ' if good else 'FAIL'} {name:34s} {detail}")
 
-    print("\n[5] 리사이즈 백엔드 차이 (D5 위험의 크기): 합성 이미지")
+    print("\n[5] 리사이즈 백엔드 차이(PIL과 numpy 구현): 합성 이미지")
     img = rng.integers(0, 256, size=(300, 500, 3), dtype=np.uint8)
     a = preprocess_image(img, resize_backend="pil")
     b = preprocess_image(img, resize_backend="numpy_aa")
@@ -377,8 +377,8 @@ def _selftest() -> int:
     print(f"  max|pil - numpy_aa| = {d.max():.6f}  (1 LSB = 2/255 = {2 / 255:.6f})")
     print(f"  mean|pil - numpy_aa| = {d.mean():.6f}")
     print(f"  1 LSB 초과 비율      = {(d > 2 / 255 + 1e-6).mean():.6f}")
-    print(" : 이 값이 D5 의 '고정소수점 구현 차이' 크기의 대리 지표다. "
-          "진짜 값은 verify_vision_parity.py 가 torch 와 직접 비교해 잰다.")
+    print(" : PIL의 고정소수점 구현과 numpy 구현이 얼마나 다른지 보여 주는 값이다. "
+          "torch 전처리와의 차이는 이 점검으로 재지 않는다.")
 
     print("\n[6] 마스크와 모양 계약")
     for shape in [(666, 1000, 3), (558, 1540, 3), (16, 16, 3)]:

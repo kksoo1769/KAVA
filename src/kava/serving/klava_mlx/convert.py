@@ -200,7 +200,7 @@ def disk_guard(
     if free_after < min_free:
         lines.append(
             f"  판정: 거부: 변환 후 여유 {_fmt_bytes(free_after)} < 하한 {_fmt_bytes(min_free)}. "
-            "디스크가 꽉 차면 macOS 스왑 파일이 못 늘어나 시스템 전체가 멈춘다."
+            "디스크가 꽉 차면 macOS가 스왑 파일을 늘리지 못해 시스템 전체가 멈출 수 있다."
         )
         return False, "\n".join(lines)
     lines.append("  판정: 통과")
@@ -292,6 +292,17 @@ def out_dir_for_base(ckpt: str | os.PathLike | None = None) -> Path:
     return mlx_root(ckpt) / "exaone4-1.2b-bf16"
 
 
+def portable_path(path: Path, base: Path) -> str:
+    """기록용 경로를 base 기준 상대 경로로 바꾼다.
+
+    가중치와 함께 공개되는 파일에 개인 절대 경로가 남지 않도록, base 밖이면 폴더 이름만 남긴다.
+    """
+    try:
+        return str(path.resolve().relative_to(base.resolve()))
+    except ValueError:
+        return path.name
+
+
 def cmd_convert_base(args) -> int:
     _hr("convert-base: bf16" + ("  [DRY RUN]" if args.dry_run else ""))
 
@@ -306,9 +317,8 @@ def cmd_convert_base(args) -> int:
         print(f"로컬 스냅샷    : 없음: {snap_note}")
         if not args.allow_download:
             print(
-                "\n거부: 로컬 스냅샷을 못 찾았다. 저장소 ID를 그대로 넘기면 2.4 GiB를 다시\n"
-                "      받게 되고, 이 기계는 그럴 여유가 없다. 정말 받으려면\n"
-                "      --allow-download 를 명시하라."
+                "\n거부: 로컬 스냅샷을 못 찾았다. 저장소 ID를 그대로 넘기면 허브에서\n"
+                "      약 2.4 GiB를 새로 받는다. 받으려면 --allow-download 를 명시하라."
             )
             return 1
         source = model_id
@@ -646,7 +656,7 @@ def cmd_convert_lora(args) -> int:
         },
         # 아래는 mlx-lm 이 안 읽는 기록용 필드. 나중에 이 파일만 보고도 출처를 알 수 있게 한다.
         "_source": {
-            "peft_adapter": str(adapter_dir),
+            "peft_adapter": portable_path(adapter_dir, ckpt),
             "peft_version": cfg.get("peft_version"),
             "base_model_name_or_path": cfg.get("base_model_name_or_path"),
             "lora_alpha": alpha,
@@ -851,7 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  python -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
         ),
         epilog=(
-            "모든 서브커맨드에 --dry-run 이 있다. 디스크가 빠듯하므로(여유 15 GB 안팎)\n"
+            "모든 서브커맨드에 --dry-run 이 있다. 변환본은 수 GB를 차지하므로\n"
             "실제 변환 전에 --dry-run으로 예상 크기와 디스크 상태를 확인한다.\n"
         ),
     )
