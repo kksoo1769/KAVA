@@ -118,13 +118,14 @@ class SharedRuntime:
         torch 백엔드는 토큰 스트리밍을 지원하지 않아 on_token을 사용하지 않는다.
         반환: {"response", "reasoning", "think_closed"} (chat과 같은 형식).
         """
-        text = generate_text(
+        text, finished = generate_text(
             self.vlm, self.vlm_tokenizer, img_path, prompt,
             siglip_proc=self.processor,
             max_new_tokens=max_new_tokens, temperature=temperature,
             device=self.device, history=history, enable_thinking=enable_thinking,
+            return_finished=True,
         )
-        return split_thinking(text, enable_thinking)
+        return split_thinking(text, enable_thinking, finished=finished)
 
     def run_chat(
         self,

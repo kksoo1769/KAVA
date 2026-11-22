@@ -395,7 +395,8 @@ class MLXSharedRuntime:
                 sampler=self._sampler(temperature),
                 on_token=on_token,
             )
-        return split_thinking(out.text, enable_thinking)
+        # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length" 다
+        return split_thinking(out.text, enable_thinking, finished=out.finish_reason == "stop")
 
     # 채팅 요청 처리
     def run_chat(

@@ -109,11 +109,12 @@ def build_prompt_ids(tokenizer, prompt: str, history: list[dict] | None = None, 
 def generate_text(
     vlm, tokenizer, image_path, prompt,
     siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
-    device=None, history: list[dict] | None = None,
+    device=None, history: list[dict] | None = None, return_finished: bool = False,
 ):
     """이미지(1장 또는 경로 목록)와 완결된 대화 history로 다음 assistant 응답을 생성한다.
 
     think를 켜면(기본) 반환 텍스트는 "추론 </think> 답변" 형태다. split_thinking으로 나눈다.
+    return_finished 를 켜면 (텍스트, 종료 토큰으로 끝났는지)를 돌려준다(서빙이 split_thinking 에 넘긴다).
     """
     device = resolve_device(device)
     if max_new_tokens <= 0:
@@ -147,17 +148,20 @@ def generate_text(
             )
         max_new_tokens = min(max_new_tokens, remaining)
 
+    eot = tokenizer.convert_tokens_to_ids("[|endofturn|]")
     gen = lm.generate(
         inputs_embeds=inputs_embeds, attention_mask=keep, position_ids=position_ids,
         max_new_tokens=max_new_tokens,
         do_sample=(temperature > 0), temperature=(temperature or None),
         top_p=0.95 if temperature > 0 else None,
-        eos_token_id=tokenizer.convert_tokens_to_ids("[|endofturn|]"),
+        eos_token_id=eot,
         pad_token_id=tokenizer.pad_token_id,
     )
     # inputs_embeds 경로의 generate는 새 토큰만 반환한다.
-    out = tokenizer.decode(gen[0], skip_special_tokens=True)
-    return out.strip()
+    out = tokenizer.decode(gen[0], skip_special_tokens=True).strip()
+    if return_finished:
+        return out, bool((gen[0] == eot).any())
+    return out
 
 
 _IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")

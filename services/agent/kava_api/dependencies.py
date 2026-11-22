@@ -34,7 +34,7 @@ class KLaVAPort(Protocol):
         history: list[dict] | None = None,
         temperature: float = 0.,
         max_new_tokens: int = 2048,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
     ) -> str: ...
 
     def stream_generate(
@@ -44,7 +44,7 @@ class KLaVAPort(Protocol):
         history: list[dict] | None = None,
         temperature: float = 0.,
         max_new_tokens: int = 2048,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
     ) -> Iterator[str | klava_adapter.StreamResult]:
         """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""
         ...

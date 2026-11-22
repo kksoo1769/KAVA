@@ -3,6 +3,8 @@ import json
 import requests
 from dataclasses import dataclass
 
+from kava_api.adapters.screen import THINK_OVERFLOW_MESSAGE, ScreenTextGuard
+
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8001"
 DEFAULT_TIMEOUT = 120
@@ -60,7 +62,7 @@ class KLaVAClient:
         history: list[dict] | None = None,
         temperature: float = .1,
         max_new_tokens: int = 2048,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
     ):
         """이미지 전체를 보고 답."""
         return self._post("/generate",{
@@ -80,7 +82,7 @@ class KLaVAClient:
         history: list[dict] | None = None,
         temperature: float = .1,
         max_new_tokens: int = 2048,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
     ):
         """bbox 영역만 보고 답."""
         return self._post("/reread",{
@@ -100,7 +102,7 @@ class KLaVAClient:
         history: list[dict] | None = None,
         temperature: float = .1,
         max_new_tokens: int = 2048,
-        enable_thinking: bool = False,
+        enable_thinking: bool = True,
     ):
         """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""
         return self._post_stream("/generate", {
@@ -123,12 +125,17 @@ class KLaVAClient:
         if response.status_code != 200:
             raise KLaVAError(f"KLaVA 서버 응답 오류({response.status_code}): {response.text[-256:]}")
 
-        return response.json()["response"]
+        body = response.json()
+        if not body.get("think_closed", True): # 추론이 토큰 한도를 모두 써서 답이 없다
+            return THINK_OVERFLOW_MESSAGE
+        return body["response"]
 
     def _post_stream(self, path: str, payload: dict):
         """SSE 응답을 증분 문자열과 최종 결과로 변환."""
         url = f"{self.base_url}{path}"
         done = False
+        # think를 켜면 </think> 앞의 추론은 화면에 보내지 않는다. 끄면 받은 조각을 그대로 보낸다.
+        guard = ScreenTextGuard(skip_think=True) if payload.get("enable_thinking") else None
         try:
             # 소비를 중단해도 연결이 남지 않도록 응답을 닫는다
             with requests.post(url, json=payload, timeout=self.timeout, stream=True) as response:
@@ -138,10 +145,23 @@ class KLaVAClient:
                     )
                 for event, body in iter_sse_events(response):
                     if event == "delta":
-                        yield body.get("text", "")
+                        text = body.get("text", "")
+                        if guard is None:
+                            yield text
+                        else:
+                            visible = guard.feed(text)
+                            if visible:
+                                yield visible
                     elif event == "done":
                         done = True
-                        yield StreamResult(value=body.get("response", ""))
+                        answer = body.get("response", "")
+                        if not body.get("think_closed", True): # 추론이 토큰 한도를 모두 써서 답이 없다
+                            answer = THINK_OVERFLOW_MESSAGE
+                        if guard is not None:
+                            rest = guard.finish(answer) # 아직 화면에 보내지 않은 나머지
+                            if rest:
+                                yield rest
+                        yield StreamResult(value=answer)
                     elif event == "error":
                         raise KLaVAError(f"KLaVA 서버 오류: {body.get('detail', '')}")
         except requests.exceptions.RequestException as exc:

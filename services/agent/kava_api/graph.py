@@ -96,7 +96,9 @@ def router(state: TurnGraphState, deps: AgentDependencies) -> dict:
         return {"task_type": get_task(img_kind), "img_kind": img_kind}
 
     try:
-        answer = deps.klava.generate(img_path, ROUTER_PROMPT, temperature=0, max_new_tokens=8)
+        # 분류는 한 단어로 답하게 학습한 내부 단계라 think를 끈다(켜면 8토큰 안에 추론이 끝나지 않는다)
+        answer = deps.klava.generate(img_path, ROUTER_PROMPT, temperature=0, max_new_tokens=8,
+                                     enable_thinking=False)
     except KLaVAError:
         return {"task_type": "natural", "img_kind": ""}
 
@@ -140,7 +142,6 @@ def vision(state: TurnGraphState, deps: AgentDependencies) -> dict:
         question,
         history=history,
         temperature=.1,
-        enable_thinking=False,
     )
     answer = stream_klava(chunks)
     return {"messages": [AIMessage(content=answer)]}
@@ -156,7 +157,6 @@ def vision_with_ocr(state: TurnGraphState, deps: AgentDependencies) -> dict:
         prompt,
         history=history,
         temperature=0,
-        enable_thinking=False,
     )
     answer = stream_klava(chunks)
     return {"messages": [AIMessage(content=answer)]}
