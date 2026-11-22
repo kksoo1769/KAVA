@@ -109,12 +109,12 @@ class AgentDependencies:
 def build_default_dependencies(settings: AgentSettings | None = None) -> AgentDependencies:
     """설정 값들을 받아 의존성을 반환."""
     from kava_api.adapters.text import ChatEXAONE
-    from kava_api.tools import calc, web_search
+    from kava_api.tools import calculate, web_search
 
     resolved = settings or AgentSettings.from_env()
     if not os.environ.get("TAVILY_API_KEY"):
         logger.warning("TAVILY_API_KEY가 없습니다. web_search 도구는 실패 메시지만 반환합니다.")
-    tools = [calc, web_search]
+    tools = [calculate, web_search]
     return AgentDependencies(
         klava=klava_adapter.KLaVAClient(base_url=resolved.klava_url, timeout=resolved.klava_timeout),
         ocr=ocr_adapter.VisionOCRClient(binary_path=resolved.ocr_binary_path, timeout=resolved.ocr_timeout),

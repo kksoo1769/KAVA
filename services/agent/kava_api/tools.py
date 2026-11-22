@@ -12,7 +12,7 @@ from tavily import TavilyClient
 POW_RE = re.compile(r"(?<![\^*])\^(?!\^)")
 
 @tool
-def calc(expression: str) -> str:
+def calculate(expression: str) -> str:
     """산술 수식을 계산. 평균의 합계는 괄호로 묶고 단위 변환식은 직접 작성한다."""
     expr = POW_RE.sub("**", expression) # 캐럿을 거듭제곱 연산자로 바꾼다
     try:
