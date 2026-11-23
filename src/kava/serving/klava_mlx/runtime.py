@@ -24,7 +24,7 @@ from kava.paths import REPO_ROOT
 from kava.serving.protocol import StreamResult
 
 from . import MLX_SUBDIR, default_ckpt_dir, mlx_root
-from .convert import FULL_DIR_NAME
+from .convert import LM_DIR_NAMES
 from .model import ENDOFTURN, MARKER_EMBEDDINGS_FILE, emit_token, load_klava_mlx
 
 __all__ = ["MLXSharedRuntime", "MLXRuntimeConfig", "Job", "RESIZE_BACKEND", "MLX_SUBDIR"]
@@ -45,6 +45,22 @@ def check_klava2_checkpoint(ckpt_dir: str | os.PathLike) -> None:
             "(KLaVA-2는 'full'). KLaVA-1(LoRA 어댑터) 경로는 더 이상 지원하지 않는다."
         )
 
+# 서버가 기본으로 읽는 언어 모델 구성(KLAVA_MLX_QUANT 로 바꾼다).
+# 2026-11 실측(K-DTCBench 240, K-SEED 260, 텍스트 도구 50문항, greedy, think 켬): q8은 bf16과 정답 수 차이를
+# 확인하지 못했고(370 대 366, McNemar p=0.54), bf16 출력 토큰 일치율도 99.3%로 bf16 자신(99.6%)과 거의 같았다.
+# 디코딩은 약 1.8배 빠르고 프로세스 최대 메모리는 0.7GiB 적다. 대신 첫 토큰은 약 0.3초 늦다.
+# 4비트 계열은 일치율이 약 95%로 떨어지고 작은 숫자를 잘못 읽는 경우가 있어 넣지 않았다.
+DEFAULT_QUANT = "q8"
+
+def read_lm_format(model_dir: str | os.PathLike) -> str:
+    """언어 모델 폴더의 config.json 으로 실제 가중치 형식을 읽는다. 예: "q8(그룹 64)", "bf16"."""
+    cfg = json.loads((Path(model_dir) / "config.json").read_text(encoding="utf-8"))
+    quant = cfg.get("quantization")
+    if not quant:
+        return "bf16"
+    return f"q{quant.get('bits')}(그룹 {quant.get('group_size')})"
+
+
 # torch 판이 lm.generate(top_p=0.95) 로 쓰는 값. do_sample 일 때만 적용된다.
 TOP_P = 0.95
 
@@ -56,14 +72,24 @@ class MLXRuntimeConfig:
 
     ckpt_dir: str
     model_dir: str
+    quant: str = DEFAULT_QUANT # 읽을 언어 모델 구성 이름(LM_DIR_NAMES 의 키)
+    custom_model_dir: bool = False # KLAVA_MLX_MODEL_DIR 로 폴더를 직접 지정했는지
     prefill_step_size: int = 2048
 
     @classmethod
     def from_env(cls, ckpt_dir: str | os.PathLike | None = None) -> "MLXRuntimeConfig":
         ckpt = str(ckpt_dir) if ckpt_dir is not None else default_ckpt_dir()
 
-        # 명시하지 않으면 convert-full 이 만든 체크포인트 아래 언어 모델 폴더를 쓴다
-        model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(mlx_root(ckpt) / FULL_DIR_NAME)
+        quant = (os.environ.get("KLAVA_MLX_QUANT") or DEFAULT_QUANT).strip().lower()
+        if quant not in LM_DIR_NAMES:
+            raise ValueError(
+                f"KLAVA_MLX_QUANT={quant!r} 는 지원하지 않는다. "
+                f"허용: {', '.join(LM_DIR_NAMES)} (기본 {DEFAULT_QUANT})."
+            )
+        # KLAVA_MLX_MODEL_DIR 로 폴더를 직접 지정하면 그 경로를 우선한다(실험용).
+        # 지정하지 않으면 체크포인트 아래 <ckpt>/mlx/klava-lm-<구성> 을 쓴다
+        custom = os.environ.get("KLAVA_MLX_MODEL_DIR")
+        model_dir = custom or str(mlx_root(ckpt) / LM_DIR_NAMES[quant])
 
         raw_prefill = os.environ.get("KLAVA_MLX_PREFILL_STEP")
         prefill = int(raw_prefill) if raw_prefill else 2048
@@ -73,6 +99,8 @@ class MLXRuntimeConfig:
         return cls(
             ckpt_dir=ckpt,
             model_dir=model_dir,
+            quant=quant,
+            custom_model_dir=bool(custom),
             prefill_step_size=prefill,
         )
 
@@ -95,8 +123,14 @@ class MLXRuntimeConfig:
             py = REPO_ROOT / ".venv" / "bin" / "python"
             fix = (
                 f"  {py} -m kava.serving.klava_mlx.convert convert-full --ckpt {self.ckpt_dir} "
-                "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n\n"
+                "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n"
             )
+            if self.quant == "q8":
+                fix += (
+                    f"  {py} -m kava.serving.klava_mlx.convert convert-q8 --ckpt {self.ckpt_dir}\n"
+                    "  (bf16 폴더가 이미 있으면 첫 줄은 건너뛴다. bf16으로 띄우려면 KLAVA_MLX_QUANT=bf16)\n"
+                )
+            fix += "\n"
             raise FileNotFoundError(
                 "MLX 런타임 아티팩트가 없어서 서버를 띄울 수 없다.\n\n"
                 "없는 것:\n  " + "\n  ".join(missing) + "\n\n"
@@ -153,6 +187,9 @@ class MLXSharedRuntime:
         )
         self.tokenizer = self.vlm.tokenizer
         self.meta = self.vlm.meta
+        self.lm_format = read_lm_format(self.config.model_dir)
+        source = "KLAVA_MLX_MODEL_DIR 로 직접 지정" if self.config.custom_model_dir else f"KLAVA_MLX_QUANT={self.config.quant}"
+        print(f"[KLaVA] 언어 모델: {self.lm_format} ({source}) {self.config.model_dir}", flush=True)
 
         # MLX 전처리는 체크포인트 메타데이터의 비전 패치 수를 사용한다
         self.processor = None
@@ -431,6 +468,10 @@ class MLXSharedRuntime:
             "device": self.device,
             "ckpt_dir": self.config.ckpt_dir,
             "model_dir": self.config.model_dir,
+            "quant": self.config.quant,
+            "custom_model_dir": self.config.custom_model_dir,
+            "lm_format": self.lm_format,
+            "marker_max_diff": self.vlm.marker_max_diff,
             "prefill_step_size": self.config.prefill_step_size,
             "resize_backend": RESIZE_BACKEND,
             "lm_id": self.lm_id,

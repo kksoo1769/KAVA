@@ -37,6 +37,7 @@ __all__ = [
     "KlavaExaone4",
     "KlavaMLXVLM",
     "load_klava_mlx",
+    "check_marker_rows",
     "GenerationOutput",
     "emit_token",
 ]
@@ -46,6 +47,10 @@ IMAGE_TOKEN_INDEX = -200
 ENDOFTURN = "[|endofturn|]"
 # kava.model_vlm.MARKER_EMBEDDINGS_FILE과 같은 이름(torch를 import하지 않으려고 따로 둔다)
 MARKER_EMBEDDINGS_FILE = "marker_embeddings.safetensors"
+# 언어 모델 임베딩의 표지 행과 체크포인트에 저장한 학습 값의 허용 차이.
+# 2026-11-23 실측: 학습 값은 fp32라 bf16 변환본도 반올림 오차로 최대 0.00044, q8 변환본은 압축 오차로
+# 최대 0.00075다. 학습하지 않은 다른 토큰 행과는 0.14 안팎 차이가 나서 이 값으로 둘이 확실히 갈린다.
+MARKER_TOLERANCE = 0.01
 
 
 def emit_token(on_token: Callable[[str], None], text: str) -> bool:
@@ -247,6 +252,7 @@ class KlavaMLXVLM:
         meta: dict,
         vision_config: Siglip2VisionConfig,
         embed_dtype: mx.Dtype = mx.bfloat16,
+        marker_max_diff: float = 0.0,
     ):
         self.vision = vision
         self.connector = connector
@@ -255,6 +261,8 @@ class KlavaMLXVLM:
         self.meta = meta
         self.vision_config = vision_config
         self.embed_dtype = embed_dtype
+        # 로드할 때 잰 표지 행 차이(check_marker_rows). 상태 정보에 그대로 보여 준다
+        self.marker_max_diff = marker_max_diff
         self.max_num_patches = int(meta["siglip_num_patches"])
         # KLaVA 템플릿: lm_dir 토크나이저에는 원래 EXAONE 템플릿이 들어 있어, 이미지와 텍스트 요청 모두 이 템플릿을 명시한다
         self.chat_template = KLAVA_CHAT_TEMPLATE.read_text(encoding="utf-8")
@@ -531,12 +539,15 @@ def load_klava_mlx(
         ckpt_dir / "projector.safetensors",
         vision_hidden=vcfg.hidden_size, lm_hidden=lm_hidden, dtype=dtype,
     )
+    # 학습한 표지 행은 KLaVA-2 언어 모델 가중치에 이미 들어 있다. 다른 폴더를 잘못 지정하지 않았는지만 확인한다
+    marker_max_diff = check_marker_rows(lm, ckpt_dir / MARKER_EMBEDDINGS_FILE, lm_hidden, lm_dir)
     if verbose:
-        print(f"[klava_mlx] vision keys matched {len(rec.matched)}, lm_hidden={lm_hidden}")
+        print(f"[klava_mlx] vision keys matched {len(rec.matched)}, lm_hidden={lm_hidden}, "
+              f"표지 행 최대 차이 {marker_max_diff:.5f}")
 
     return KlavaMLXVLM(
         vision=vision, connector=connector, lm=lm, tokenizer=tokenizer, meta=meta,
-        vision_config=vcfg, embed_dtype=dtype,
+        vision_config=vcfg, embed_dtype=dtype, marker_max_diff=marker_max_diff,
     )
 
 
@@ -552,3 +563,36 @@ def load_marker_rows(path: str | Path, lm_hidden: int) -> tuple[list[int], mx.ar
     if tuple(rows.shape) != (len(ids), lm_hidden):
         raise RuntimeError(f"표지 행 shape {tuple(rows.shape)} != ({len(ids)}, {lm_hidden}): {path}")
     return ids, rows
+
+
+def read_embedding_rows(embed: nn.Module, ids: list[int]) -> mx.array:
+    """임베딩에서 ids 행만 꺼낸다. 양자화된 임베딩이면 그 행들만 풀어서 돌려준다."""
+    index = mx.array(ids)
+    if "scales" not in embed: # bf16 임베딩
+        return embed.weight[index]
+    biases = embed["biases"][index] if "biases" in embed else None
+    return mx.dequantize(
+        embed.weight[index], embed.scales[index], biases,
+        group_size=embed.group_size, bits=embed.bits, mode=getattr(embed, "mode", "affine"),
+    )
+
+
+def check_marker_rows(lm: nn.Module, marker_path: str | Path, lm_hidden: int, lm_dir: str | Path) -> float:
+    """언어 모델 임베딩의 표지 행이 체크포인트에 저장한 학습 값과 같은지 확인하고 최대 차이를 돌려준다.
+
+    다르면 언어 모델 폴더가 이 체크포인트에서 만든 것이 아니라는 뜻이다. 그대로 두면 오류 없이
+    이미지 경계와 도구 선언을 알아보지 못하는 모델이 뜨므로, 이유를 알리고 멈춘다.
+    """
+    ids, trained = load_marker_rows(marker_path, lm_hidden)
+    rows = read_embedding_rows(lm.model.embed_tokens, ids)
+    diff = mx.max(mx.abs(rows.astype(mx.float32) - trained.astype(mx.float32))).item()
+    if diff > MARKER_TOLERANCE:
+        raise RuntimeError(
+            f"언어 모델 폴더의 표지 행(토큰 {ids})이 체크포인트의 학습 값과 다르다"
+            f"(최대 차이 {diff:.4f}, 허용 {MARKER_TOLERANCE}).\n"
+            f"  언어 모델 폴더: {lm_dir}\n"
+            f"  표지 파일    : {marker_path}\n"
+            "언어 모델 폴더가 이 체크포인트에서 만든 것이 아니거나 원래 EXAONE 변환본일 가능성이 크다. "
+            "KLAVA_MLX_MODEL_DIR 과 KLAVA_CKPT 가 같은 체크포인트를 가리키는지 확인한다."
+        )
+    return float(diff)

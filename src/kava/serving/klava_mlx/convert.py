@@ -392,7 +392,9 @@ def cmd_convert_base(args) -> int:
 
 
 # convert-full
-FULL_DIR_NAME = "klava-lm-bf16"
+# convert-full 과 convert-q8 이 만드는 언어 모델 폴더(<ckpt>/mlx/ 아래). 서버는 KLAVA_MLX_QUANT 값으로 고른다.
+LM_DIR_NAMES = {"bf16": "klava-lm-bf16", "q8": "klava-lm-q8"}
+FULL_DIR_NAME = LM_DIR_NAMES["bf16"]
 
 
 def out_dir_for_full(ckpt: str | os.PathLike | None = None) -> Path:
@@ -468,7 +470,113 @@ def cmd_convert_full(args) -> int:
         for p in problems:
             print("  -", p)
         return 3
+
+    print("\n표지 행 확인")
+    problem = check_converted_markers(out_dir, ckpt)
+    if problem:
+        print(f"검증 실패: {problem}")
+        return 3
     print("\n완료:", out_dir)
+    return 0
+
+
+def check_converted_markers(model_dir: Path, ckpt: Path) -> Optional[str]:
+    """변환한 언어 모델 폴더의 표지 행이 체크포인트의 학습 값과 같은지 본다. 문제가 없으면 None 을 돌려준다.
+
+    서버도 뜰 때 같은 확인을 한다(model.check_marker_rows). 변환 단계에서 먼저 막아 잘못된 폴더가 남지 않게 한다.
+    """
+    from mlx_lm.utils import load_model # noqa: PLC0415
+
+    from .model import MARKER_EMBEDDINGS_FILE, MARKER_TOLERANCE, _klava_get_classes, check_marker_rows # noqa: PLC0415
+
+    lm, cfg = load_model(model_dir, get_model_classes=_klava_get_classes)
+    try:
+        diff = check_marker_rows(lm, ckpt / MARKER_EMBEDDINGS_FILE, int(cfg["hidden_size"]), model_dir)
+    except (RuntimeError, FileNotFoundError) as exc:
+        return str(exc)
+    print(f"  최대 차이 {diff:.5f} (허용 {MARKER_TOLERANCE})")
+    return None
+
+
+# convert-q8
+# 8비트 affine 양자화, 64개 값마다 scale 과 bias 를 하나씩 둔다(mlx-lm 기본 그룹 크기)
+Q8_BITS = 8
+Q8_GROUP_SIZE = 64
+
+
+def cmd_convert_q8(args) -> int:
+    """convert-full 이 만든 bf16 언어 모델 폴더를 8비트로 줄여 <ckpt>/mlx/klava-lm-q8 을 만든다.
+
+    서빙 기본 구성이다(근거는 runtime.py 의 DEFAULT_QUANT 주석). 비전 인코더와 커넥터는 체크포인트의
+    bf16 그대로 쓰고, 언어 모델의 선형층과 임베딩(출력층과 공유)만 8비트로 줄인다.
+    """
+    _hr("convert-q8: 8bit" + ("  [DRY RUN]" if args.dry_run else ""))
+
+    ckpt = Path(args.ckpt).expanduser()
+    src_dir = Path(args.src).expanduser() if args.src else out_dir_for_full(ckpt)
+    out_dir = Path(args.out).expanduser() if args.out else mlx_root(ckpt) / LM_DIR_NAMES["q8"]
+    print(f"bf16 언어 모델 : {src_dir}")
+    print(f"표지 행 기준   : {ckpt}")
+    print(f"출력 경로      : {out_dir}")
+    print(f"양자화         : {Q8_BITS}비트 affine, 그룹 {Q8_GROUP_SIZE}")
+
+    if not (src_dir / "config.json").is_file():
+        print(f"\n중단: bf16 언어 모델 폴더가 없다: {src_dir}. convert-full 을 먼저 실행한다.")
+        return 1
+    if out_dir.exists():
+        print(f"\n중단: 출력 경로가 이미 있다. 지우고 다시 실행한다: {out_dir}")
+        return 2
+
+    # 8비트는 bf16(16비트)의 절반에 그룹마다 붙는 scale 과 bias 가 더해져 원본의 약 55% 가 된다
+    src_bytes = sum(f.stat().st_size for f in src_dir.glob("*.safetensors"))
+    projected = estimate_output_bytes(src_bytes * 55 // 100)
+    print("\n디스크 가드")
+    ok, report = disk_guard(out_dir, projected, args.min_free_gb, label="q8")
+    print(report)
+    if args.dry_run:
+        print("\nDRY RUN: 여기서 멈춘다. 가중치는 읽지도 쓰지도 않았다.")
+        return 0
+    if not ok:
+        print("\n중단: 디스크 가드 거부.")
+        return 2
+
+    # 원본부터 이 체크포인트의 학습 값이 들어 있어야 한다
+    print("\n원본 표지 행 확인")
+    problem = check_converted_markers(src_dir, ckpt)
+    if problem:
+        print(f"중단: {problem}")
+        return 3
+
+    from mlx_lm import convert as mlx_lm_convert # noqa: PLC0415
+
+    print("\n양자화")
+    mlx_lm_convert(hf_path=str(src_dir), mlx_path=str(out_dir), quantize=True,
+                   q_bits=Q8_BITS, q_group_size=Q8_GROUP_SIZE)
+
+    # mlx-lm 이 토크나이저 설정을 다시 저장하므로 bf16 폴더의 파일로 되돌린다(서빙과 같은 토크나이저와 템플릿)
+    print("\n토크나이저 파일 되돌리기")
+    for line in restore_tokenizer_files(src_dir, out_dir):
+        print("  ", line)
+    if (src_dir / "generation_config.json").is_file():
+        shutil.copyfile(src_dir / "generation_config.json", out_dir / "generation_config.json")
+
+    print("\n토크나이저 검증")
+    problems = verify_tokenizer(out_dir)
+    if problems:
+        print("검증 실패:")
+        for p in problems:
+            print("  -", p)
+        return 3
+
+    print("\n변환본 표지 행 확인")
+    problem = check_converted_markers(out_dir, ckpt)
+    if problem:
+        shutil.rmtree(out_dir)
+        print(f"검증 실패: {problem}\n잘못 만들어진 폴더라서 지웠다: {out_dir}")
+        return 3
+
+    size = sum(f.stat().st_size for f in out_dir.glob("*.safetensors"))
+    print(f"\n완료: {out_dir} ({_fmt_bytes(size)})")
     return 0
 
 
@@ -573,6 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
             "예:\n"
             "  python -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
             "  python -m kava.serving.klava_mlx.convert convert-full --base <convert-base 결과 폴더>\n"
+            "  python -m kava.serving.klava_mlx.convert convert-q8\n"
         ),
         epilog=(
             "모든 서브커맨드에 --dry-run 이 있다. 변환본은 수 GB를 차지하므로\n"
@@ -622,6 +731,18 @@ def build_parser() -> argparse.ArgumentParser:
                          "(예: convert-base 결과 폴더)")
     cf.add_argument("--out", default=None, help="출력 경로 (기본: <ckpt>/mlx/klava-lm-bf16)")
     cf.set_defaults(func=cmd_convert_full)
+
+    # 8비트 변환(서빙 기본 구성)
+    cq = _common(sub.add_parser(
+        "convert-q8",
+        help="bf16 언어 모델 폴더를 8비트로 줄인다(서빙 기본 구성)",
+        description="<ckpt>/mlx/klava-lm-bf16/ 을 8비트(affine, 그룹 64)로 줄여 <ckpt>/mlx/klava-lm-q8/ 을 만든다.",
+    ))
+    cq.add_argument("--ckpt", default=str(DEFAULT_CKPT),
+                    help="표지 행 기준(marker_embeddings.safetensors)과 기본 경로를 가져올 체크포인트 디렉터리.")
+    cq.add_argument("--src", default=None, help="bf16 언어 모델 폴더 (기본: <ckpt>/mlx/klava-lm-bf16)")
+    cq.add_argument("--out", default=None, help="출력 경로 (기본: <ckpt>/mlx/klava-lm-q8)")
+    cq.set_defaults(func=cmd_convert_q8)
 
     # 전체 검증
     cv = _common(sub.add_parser(
