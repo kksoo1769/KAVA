@@ -19,13 +19,15 @@ from typing import Any, Callable, Optional
 
 import mlx.core as mx
 
-from kava.eval.vlm_prompt import TRAIN_MAX_TEXT_LEN, generation_budget, is_repeating, split_thinking
+from kava.eval.vlm_prompt import (
+    TRAIN_MAX_TEXT_LEN, build_chat_messages, build_vlm_messages, check_tools, split_thinking,
+)
 from kava.paths import REPO_ROOT
 from kava.serving.protocol import StreamResult
 
 from . import MLX_SUBDIR, default_ckpt_dir, mlx_root
 from .convert import LM_DIR_NAMES
-from .model import ENDOFTURN, MARKER_EMBEDDINGS_FILE, emit_token, load_klava_mlx
+from .model import ENDOFTURN, MARKER_EMBEDDINGS_FILE, load_klava_mlx
 
 __all__ = ["MLXSharedRuntime", "MLXRuntimeConfig", "Job", "RESIZE_BACKEND", "MLX_SUBDIR"]
 
@@ -339,14 +341,7 @@ class MLXSharedRuntime:
 
         return make_sampler(temp=float(temperature), top_p=TOP_P)
 
-    def _decode(self, ids: list[int]) -> str:
-        """torch 의 tokenizer.decode(..., skip_special_tokens=True).strip() 과 동일."""
-        try:
-            return self.tokenizer.decode(ids, skip_special_tokens=True).strip()
-        except TypeError:
-            return self.tokenizer.decode(ids).strip()
-
-    # VLM 요청 처리
+    # 요청 처리: /generate 와 /reread 는 run_vlm, /chat 은 run_chat 이 메시지를 만들고 둘 다 _generate 로 생성한다
     def run_vlm(
         self,
         img_path: str,
@@ -357,17 +352,48 @@ class MLXSharedRuntime:
         enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """이미지가 있는 단일 턴과 여러 턴 요청을 처리. think는 기본으로 켠다.
+        """이미지 1장 질문(이전 대화 포함)을 처리. think는 기본으로 켠다.
 
         반환: {"response", "reasoning", "think_closed"} (torch 런타임과 같은 형식).
         """
+        messages = build_vlm_messages(prompt, history=history)
+        return self._generate(messages, [img_path], None, temperature, max_new_tokens, enable_thinking, on_token)
+
+    def run_chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float = 0.1,
+        max_new_tokens: int = 8192,
+        enable_thinking: bool = False,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 3장까지)를 함께 받는다.
+
+        이미지 자리는 서버가 학습 로더와 같은 규칙으로 넣는다(kava.eval.vlm_prompt.build_chat_messages).
+        """
+        check_tools(tools)
+        messages, image_paths = build_chat_messages(messages)
+        return self._generate(messages, image_paths, tools, temperature, max_new_tokens, enable_thinking, on_token)
+
+    def _generate(
+        self,
+        messages: list[dict],
+        image_paths: list[str],
+        tools: list[dict] | None,
+        temperature: float,
+        max_new_tokens: int,
+        enable_thinking: bool,
+        on_token: Callable[[str], None] | None,
+    ) -> dict:
+        """이미지 자리가 들어간 메시지로 답변을 생성하고 답변과 추론으로 나눈다."""
         if max_new_tokens <= 0:
             raise ValueError("max_new_tokens는 1 이상이어야 합니다.")
 
-        out = self.vlm.generate(
-            image_path=img_path,
-            prompt=prompt,
-            history=history,
+        out = self.vlm.generate_messages(
+            messages,
+            image_paths,
+            tools=tools,
             max_new_tokens=max_new_tokens,
             temperature=float(temperature),
             enable_thinking=enable_thinking,
@@ -378,80 +404,8 @@ class MLXSharedRuntime:
             max_text_len=TRAIN_MAX_TEXT_LEN,
             stop_on_loop=True,
         )
-        # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length" 다
+        # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length", 반복 고리에서 멈췄으면 "loop" 다
         return split_thinking(out.text, enable_thinking, finished=out.finish_reason == "stop")
-
-    # 채팅 요청 처리
-    def run_chat(
-        self,
-        messages: list[dict],
-        tools: list[dict] | None = None,
-        temperature: float = 0.1,
-        max_new_tokens: int = 8192,
-        enable_thinking: bool = False,
-        on_token: Callable[[str], None] | None = None,
-    ) -> dict:
-        """이미지가 없는 텍스트 대화 요청을 처리.
-
-        이미지 요청과 같은 KLaVA 템플릿을 쓴다. 학습한 형식과 같고, 에이전트 입력 50문항
-        실측(2026-11, think 켬)에서 원래 EXAONE 템플릿과 두 문항 차이로 비슷했다.
-        """
-        # lm_dir 토크나이저에는 원래 EXAONE-4.0 템플릿이 들어 있어 KLaVA 템플릿을 명시한다
-        prompt_ids = self.tokenizer.apply_chat_template(
-            messages,
-            tools=tools,
-            chat_template=self.vlm.chat_template,
-            enable_thinking=enable_thinking,
-            add_generation_prompt=True,
-            tokenize=True,
-        )
-        prompt_ids = [int(t) for t in prompt_ids]
-        max_new_tokens = generation_budget(max_new_tokens, len(prompt_ids))
-
-        token_ids = self._generate_chat_ids(
-            prompt_ids, max_new_tokens, temperature, on_token=on_token
-        )
-
-        # 종료 토큰으로 멈췄으면 마지막 토큰이 종료 토큰이다(한도로 멈추면 아니다)
-        finished = bool(token_ids) and token_ids[-1] in self.tokenizer.eos_token_ids
-        # 프롬프트를 제외한 새 토큰들만 slicing: MLX 는 애초에 새 토큰만 준다.
-        text = self._decode(token_ids)
-        return split_thinking(text, enable_thinking, finished=finished)
-
-    def _generate_chat_ids(
-        self,
-        prompt_ids: list[int],
-        max_new_tokens: int,
-        temperature: float,
-        on_token: Callable[[str], None] | None = None,
-    ) -> list[int]:
-        """생성된 토큰 id를 모으면서 증분 텍스트를 전달."""
-        from mlx_lm import stream_generate # noqa: PLC0415
-
-        if max_new_tokens <= 0:
-            # torch 경로와 같이 새 토큰이 없으면 빈 결과를 반환한다
-            return []
-
-        gen_kwargs: dict[str, Any] = {
-            "max_tokens": int(max_new_tokens),
-            "prefill_step_size": self.config.prefill_step_size,
-        }
-        sampler = self._sampler(temperature)
-        if sampler is not None:
-            gen_kwargs["sampler"] = sampler
-
-        token_ids: list[int] = []
-        for resp in stream_generate(
-            self.vlm.lm, self.tokenizer, mx.array(prompt_ids), **gen_kwargs
-        ):
-            token_ids.append(int(resp.token))
-            if on_token is not None and resp.text:
-                # 콜백이 죽어도 생성은 계속한다(model.emit_token docstring 참고).
-                if not emit_token(on_token, resp.text):
-                    on_token = None
-            if is_repeating(token_ids):
-                break # 같은 조각을 되풀이하면 한도까지 가지 않고 멈춘다(마지막 토큰이 종료 토큰이 아니게 된다)
-        return token_ids
 
     # 진단 정보
     @property

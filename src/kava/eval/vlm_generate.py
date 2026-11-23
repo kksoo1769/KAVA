@@ -106,12 +106,11 @@ def _prepare_image_inputs(image_paths, siglip_proc, device):
             for key in ("pixel_values", "pixel_attention_mask", "spatial_shapes")}
 
 
-def build_prompt_ids(tokenizer, prompt: str, history: list[dict] | None = None, num_images: int = 1,
-                     enable_thinking: bool = True) -> list[int]:
-    """KLaVA 템플릿으로 생성 프롬프트를 렌더하고 <image>를 IMAGE_TOKEN_INDEX로 바꾼다."""
-    messages = build_vlm_messages(prompt, history=history, num_images=num_images)
+def render_prompt_ids(tokenizer, messages: list[dict], tools: list[dict] | None = None, num_images: int = 1,
+                      enable_thinking: bool = True) -> list[int]:
+    """이미지 자리가 들어간 메시지를 KLaVA 템플릿으로 렌더하고 <image>를 IMAGE_TOKEN_INDEX로 바꾼다."""
     text = tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
+        messages, tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
     ids = tokenizer_image_token(text, tokenizer)
     image_token_count = ids.count(IMAGE_TOKEN_INDEX)
     if image_token_count != num_images:
@@ -120,7 +119,13 @@ def build_prompt_ids(tokenizer, prompt: str, history: list[dict] | None = None, 
     return ids
 
 
-@torch.inference_mode()
+def build_prompt_ids(tokenizer, prompt: str, history: list[dict] | None = None, num_images: int = 1,
+                     enable_thinking: bool = True) -> list[int]:
+    """이미지 질문(이전 대화 포함)의 생성 프롬프트 토큰."""
+    messages = build_vlm_messages(prompt, history=history, num_images=num_images)
+    return render_prompt_ids(tokenizer, messages, num_images=num_images, enable_thinking=enable_thinking)
+
+
 def generate_text(
     vlm, tokenizer, image_path, prompt,
     siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
@@ -133,24 +138,44 @@ def generate_text(
     return_finished 를 켜면 (텍스트, 종료 토큰으로 끝났는지)를 돌려준다(서빙이 split_thinking 에 넘긴다).
     서빙은 max_text_len(학습 길이)과 stop_on_loop(반복 고리에서 멈춤)도 켠다. 평가는 기본값(끔)으로 부른다.
     """
+    image_paths = [image_path] if isinstance(image_path, (str, os.PathLike)) else list(image_path)
+    messages = build_vlm_messages(prompt, history=history, num_images=len(image_paths))
+    return generate_from_messages(
+        vlm, tokenizer, messages, image_paths, siglip_proc=siglip_proc, max_new_tokens=max_new_tokens,
+        temperature=temperature, enable_thinking=enable_thinking, device=device,
+        return_finished=return_finished, max_text_len=max_text_len, stop_on_loop=stop_on_loop,
+    )
+
+
+@torch.inference_mode()
+def generate_from_messages(
+    vlm, tokenizer, messages: list[dict], image_paths: list[str], tools: list[dict] | None = None,
+    siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
+    device=None, return_finished: bool = False,
+    max_text_len: int | None = None, stop_on_loop: bool = False,
+):
+    """이미지 자리가 들어간 메시지(build_vlm_messages 나 build_chat_messages 의 결과)로 다음 assistant 응답을 생성한다.
+
+    image_paths 는 이미지 자리가 나오는 순서이며, 비어 있으면 텍스트만 있는 대화다. 반환은 generate_text 와 같다.
+    """
     device = resolve_device(device)
     if max_new_tokens <= 0:
         raise ValueError("max_new_tokens는 1 이상이어야 합니다.")
-    image_paths = [image_path] if isinstance(image_path, (str, os.PathLike)) else list(image_path)
 
     # 텍스트 인코딩(KLaVA 챗 템플릿 + <image>: IMAGE_TOKEN_INDEX)
-    ids = build_prompt_ids(tokenizer, prompt, history=history, num_images=len(image_paths),
-                           enable_thinking=enable_thinking)
+    ids = render_prompt_ids(tokenizer, messages, tools=tools, num_images=len(image_paths),
+                            enable_thinking=enable_thinking)
     input_ids = torch.tensor([ids], dtype=torch.long, device=device)
     attn = torch.ones_like(input_ids)
 
-    # 이미지: encode_images kwargs
-    image_inputs = _prepare_image_inputs(image_paths, siglip_proc, device)
-
-    # 학습과 같은 encode_images와 _merge를 사용한다
-    image_embeds, img_token_mask = vlm.encode_images(**image_inputs)
-    inputs_embeds, _, keep = vlm._merge(input_ids, attn, None, image_embeds, img_token_mask,
-                                        image_counts=[len(image_paths)])
+    # 학습과 같은 encode_images와 _merge를 사용한다(이미지가 없으면 텍스트 임베딩만 남는다)
+    if image_paths:
+        image_inputs = _prepare_image_inputs(image_paths, siglip_proc, device)
+        image_embeds, img_token_mask = vlm.encode_images(**image_inputs)
+        inputs_embeds, _, keep = vlm._merge(input_ids, attn, None, image_embeds, img_token_mask,
+                                            image_counts=[len(image_paths)])
+    else:
+        inputs_embeds, _, keep = vlm._merge(input_ids, attn, None, None)
     position_ids = (keep.cumsum(-1) - 1).clamp(min=0)
 
     lm = vlm.language_model

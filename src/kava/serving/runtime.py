@@ -10,15 +10,14 @@ from typing import Callable
 
 import gc
 import torch
-from transformers import StoppingCriteriaList
 
 
 from kava.data.tokenizer import load_klava_tokenizer, marker_token_ids
 from kava.device import resolve_device
 from kava.eval.vlm_generate import (
-    LoopStoppingCriteria, generate_text, generation_budget, load_vlm_for_inference, split_thinking,
+    generate_from_messages, generate_text, load_vlm_for_inference, split_thinking,
 )
-from kava.eval.vlm_prompt import TRAIN_MAX_TEXT_LEN
+from kava.eval.vlm_prompt import TRAIN_MAX_TEXT_LEN, build_chat_messages, check_tools
 from kava.serving.protocol import StreamResult
 from kava.vision.siglip2 import build_siglip2_processor
 
@@ -138,38 +137,22 @@ class SharedRuntime:
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """배치 크기 1의 텍스트 대화 요청을 처리.
+        """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 3장까지)를 함께 받는다.
 
+        이미지 자리는 MLX 런타임과 같은 규칙으로 서버가 넣는다(kava.eval.vlm_prompt.build_chat_messages).
         torch 백엔드는 토큰 스트리밍을 지원하지 않아 on_token을 사용하지 않는다.
         """
-        encoded = self.tokenizer.apply_chat_template(
-            messages, tools=tools, enable_thinking=enable_thinking,
-            add_generation_prompt=True, return_tensors="pt", return_dict=True
-        ).to(self.device)
-        input_ids, attn_mask = encoded["input_ids"], encoded["attention_mask"]
-        max_new_tokens = generation_budget(max_new_tokens, input_ids.shape[1])
-        do_sample = temperature > 0
-
-        out = self.lm.generate(
-            input_ids=input_ids,
-            attention_mask=attn_mask,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample, temperature=temperature if do_sample else None,
-            top_p=.95 if do_sample else None,
-            eos_token_id=self.tokenizer.convert_tokens_to_ids("[|endofturn|]"),
-            pad_token_id=self.tokenizer.pad_token_id,
-            # 반복 고리에 빠지면 한도까지 가지 않고 멈춘다
-            stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria(input_ids.shape[1])]),
+        check_tools(tools)
+        messages, image_paths = build_chat_messages(messages)
+        text, finished = generate_from_messages(
+            self.vlm, self.tokenizer, messages, image_paths, tools=tools,
+            siglip_proc=self.processor,
+            max_new_tokens=max_new_tokens, temperature=temperature,
+            device=self.device, enable_thinking=enable_thinking,
+            return_finished=True, max_text_len=TRAIN_MAX_TEXT_LEN, stop_on_loop=True,
         )
-        
-        # 프롬프트를 제외한 새 토큰들만 slicing
-        new_tokens = out[0, input_ids.shape[1]:]
-        # 종료 토큰이 나왔으면 모델이 스스로 턴을 끝낸 것이다(한도로 멈추면 나오지 않는다)
-        eot = self.tokenizer.convert_tokens_to_ids("[|endofturn|]")
-        finished = bool((new_tokens == eot).any())
-        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
         return split_thinking(text, enable_thinking, finished=finished)
-        
+
     @property
     def lm(self):
         return self.vlm.language_model

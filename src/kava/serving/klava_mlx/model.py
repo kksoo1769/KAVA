@@ -288,51 +288,79 @@ class KlavaMLXVLM:
         return self.connector(feats.astype(self.embed_dtype)), pam.astype(mx.bool_)
 
     # -- splice --------------------------------------------------------------------
-    def merge(
-        self, input_ids: list[int], image_embeds: mx.array, image_token_mask: mx.array
-    ) -> tuple[mx.array, int, int]:
-        """배치 크기 1에서 텍스트 임베딩과 유효한 이미지 토큰을 결합."""
+    def visual_tokens(self, image_embeds: mx.array, image_token_mask: mx.array) -> mx.array:
+        """이미지 하나의 비전 토큰 가운데 유효한 패치만 골라 낸다(배치 크기 1)."""
         if image_embeds.shape[0] != 1:
             raise ValueError("배치 1 만 지원한다 (position_ids 등가성 근거는 docstring 참고).")
-        n_marker = sum(1 for t in input_ids if t == IMAGE_TOKEN_INDEX)
-        if n_marker != 1:
-        # 학습 경로와 같은 입력 길이 검사를 적용한다
-            raise RuntimeError(f"KLaVA 프롬프트에는 이미지 토큰이 1개여야 합니다: {n_marker}개")
-        p = input_ids.index(IMAGE_TOKEN_INDEX)
-
-        embed_tokens = self.lm.model.embed_tokens
-        pre_ids = input_ids[:p]
-        post_ids = input_ids[p + 1:]
-
         # MLX 0.32는 불리언 인덱싱을 지원하지 않아 정수 인덱스를 사용한다
         mask_np = np.asarray(image_token_mask[0].astype(mx.int32).tolist(), dtype=np.int64)
         idx = np.nonzero(mask_np)[0]
         if idx.size == 0:
             raise RuntimeError("유효한 시각 패치가 하나도 없다: pixel_attention_mask 가 전부 0이다.")
-        img_toks = mx.take(image_embeds[0], mx.array(idx), axis=0)
-        n_visual = int(img_toks.shape[0])
+        return mx.take(image_embeds[0], mx.array(idx), axis=0).astype(self.embed_dtype)
 
+    def merge_images(
+        self, input_ids: list[int], encoded: list[tuple[mx.array, mx.array]]
+    ) -> tuple[mx.array, int, int]:
+        """텍스트 임베딩 사이의 이미지 자리마다 그 이미지의 유효한 비전 토큰을 차례대로 넣는다.
+
+        encoded 는 프롬프트에 나오는 순서대로 모은 (image_embeds, image_token_mask) 목록이고, 이미지가 없으면 빈 목록이다.
+        반환: (결합한 임베딩, 비전 토큰 수, 텍스트 토큰 수)
+        """
+        n_marker = sum(1 for t in input_ids if t == IMAGE_TOKEN_INDEX)
+        if n_marker != len(encoded):
+            # 학습 경로와 같이 자리 수와 이미지 수가 다르면 멈춘다
+            raise RuntimeError(f"프롬프트의 이미지 자리 수({n_marker})가 이미지 수({len(encoded)})와 다릅니다.")
+
+        embed_tokens = self.lm.model.embed_tokens
         pieces = []
-        if pre_ids:
-            pieces.append(embed_tokens(mx.array(pre_ids)).astype(self.embed_dtype))
-        pieces.append(img_toks.astype(self.embed_dtype))
-        if post_ids:
-            pieces.append(embed_tokens(mx.array(post_ids)).astype(self.embed_dtype))
+        text_ids: list[int] = []
+        n_text = 0
+        n_visual = 0
+        image_index = 0
+        for token in input_ids:
+            if token != IMAGE_TOKEN_INDEX:
+                text_ids.append(token)
+                continue
+            # 이미지 자리 앞까지 모은 텍스트를 먼저 임베딩한다
+            if text_ids:
+                pieces.append(embed_tokens(mx.array(text_ids)).astype(self.embed_dtype))
+                n_text += len(text_ids)
+                text_ids = []
+            image_embeds, token_mask = encoded[image_index]
+            image_index += 1
+            visual = self.visual_tokens(image_embeds, token_mask)
+            pieces.append(visual)
+            n_visual += int(visual.shape[0])
+        if text_ids:
+            pieces.append(embed_tokens(mx.array(text_ids)).astype(self.embed_dtype))
+            n_text += len(text_ids)
         merged = mx.concatenate(pieces, axis=0) # :179
-        return merged, n_visual, len(pre_ids) + len(post_ids)
+        return merged, n_visual, n_text
+
+    def merge(
+        self, input_ids: list[int], image_embeds: mx.array, image_token_mask: mx.array
+    ) -> tuple[mx.array, int, int]:
+        """이미지 1장 프롬프트의 결합(실험 스크립트가 쓰는 예전 이름). merge_images 와 같다."""
+        return self.merge_images(input_ids, [(image_embeds, image_token_mask)])
 
     # -- 프롬프트 -------------------------------------------------------------------
+    def render_prompt_ids(
+        self, messages: list[dict], tools: Optional[list[dict]] = None, enable_thinking: bool = True
+    ) -> list[int]:
+        """이미지 자리가 들어간 메시지를 KLaVA 템플릿으로 렌더하고 이미지 자리를 IMAGE_TOKEN_INDEX로 바꾼다."""
+        # lm_dir의 토크나이저 템플릿은 원래 EXAONE-4.0 것이므로 KLaVA 템플릿을 명시해 렌더한다
+        text = _hf_tokenizer(self.tokenizer).apply_chat_template(
+            messages, tools=tools, chat_template=self.chat_template, tokenize=False,
+            add_generation_prompt=True, enable_thinking=enable_thinking,
+        )
+        return tokenizer_image_token(text, self.tokenizer)
+
     def build_prompt_ids(
         self, prompt: str, history: Optional[list[dict]] = None, enable_thinking: bool = True
     ) -> list[int]:
-        """KLaVA 템플릿으로 생성 프롬프트를 렌더하고 이미지 마커를 IMAGE_TOKEN_INDEX로 바꾼다."""
-        messages = build_vlm_messages(prompt, history=history)
-        # lm_dir의 토크나이저 템플릿은 원래 EXAONE-4.0 것이므로 KLaVA 템플릿을 명시해 렌더한다
-        text = _hf_tokenizer(self.tokenizer).apply_chat_template(
-            messages, chat_template=self.chat_template, tokenize=False, add_generation_prompt=True,
-            enable_thinking=enable_thinking,
-        )
-        return tokenizer_image_token(text, self.tokenizer)
+        """이미지 1장 질문의 생성 프롬프트(/generate 와 평가가 쓰는 형식)."""
+        return self.render_prompt_ids(build_vlm_messages(prompt, history=history), enable_thinking=enable_thinking)
 
     # -- 생성 -----------------------------------------------------------------------
     def eos_token_ids(self) -> list[int]:
@@ -344,6 +372,17 @@ class KlavaMLXVLM:
         image_path: str,
         prompt: str,
         history: Optional[list[dict]] = None,
+        **kwargs,
+    ) -> GenerationOutput:
+        """이미지 1장과 질문으로 답변을 생성(/generate 와 평가가 쓰는 형식). 나머지 인자는 generate_messages 와 같다."""
+        messages = build_vlm_messages(prompt, history=history)
+        return self.generate_messages(messages, [image_path], **kwargs)
+
+    def generate_messages(
+        self,
+        messages: list[dict],
+        image_paths: list[str],
+        tools: Optional[list[dict]] = None,
         max_new_tokens: int = 128,
         temperature: float = 0.0,
         enable_thinking: bool = True,
@@ -358,7 +397,8 @@ class KlavaMLXVLM:
         max_text_len: Optional[int] = None,
         stop_on_loop: bool = False,
     ) -> GenerationOutput:
-        """이미지와 프롬프트로 답변을 생성하고 구간별 시간을 반환.
+        """이미지 자리가 들어간 메시지(build_vlm_messages 나 build_chat_messages 의 결과)로 답변을 생성하고
+        구간별 시간을 반환. image_paths 는 이미지 자리가 나오는 순서이며, 비어 있으면 텍스트만 있는 대화다.
 
         서빙은 max_text_len(학습 길이)과 stop_on_loop(반복 고리에서 멈춤)를 켠다. 평가는 기본값(끔)으로 부른다.
         반복 고리에서 멈추면 finish_reason 은 "loop" 다.
@@ -373,27 +413,27 @@ class KlavaMLXVLM:
 
         # 텍스트 토큰화
         t0 = time.perf_counter()
-        input_ids = self.build_prompt_ids(prompt, history=history,
-                                          enable_thinking=enable_thinking)
+        input_ids = self.render_prompt_ids(messages, tools=tools, enable_thinking=enable_thinking)
         t_tokenize = time.perf_counter() - t0
 
-        # 이미지 전처리
+        # 이미지 전처리(프롬프트에 나오는 순서대로)
         t0 = time.perf_counter()
-        bundle = self.preprocess(image_path, resize_backend=resize_backend)
+        bundles = [self.preprocess(path, resize_backend=resize_backend) for path in image_paths]
         t_preprocess = time.perf_counter() - t0
 
         # 비전 인코딩과 커넥터 적용
         t0 = time.perf_counter()
-        image_embeds, token_mask = self.encode_image(bundle)
-        mx.eval(image_embeds, token_mask)
+        encoded = [self.encode_image(bundle) for bundle in bundles]
+        for image_embeds, token_mask in encoded:
+            mx.eval(image_embeds, token_mask)
         t_encode = time.perf_counter() - t0
 
-        # 텍스트와 시각 토큰 결합
+        # 텍스트와 시각 토큰 결합(이미지가 없으면 텍스트 임베딩만 남는다)
         t0 = time.perf_counter()
-        embeds, n_visual, n_text = self.merge(input_ids, image_embeds, token_mask)
+        embeds, n_visual, n_text = self.merge_images(input_ids, encoded)
         mx.eval(embeds)
         t_merge = time.perf_counter() - t0
-        del image_embeds
+        del encoded
 
         n_prompt = int(embeds.shape[0])
 
@@ -411,7 +451,7 @@ class KlavaMLXVLM:
             max_new = min(max_new, remaining)
         if max_text_len is not None:
             # 학습처럼 시각 토큰은 빼고 이미지 자리를 1토큰으로 센다
-            max_new = generation_budget(max_new, n_text + 1)
+            max_new = generation_budget(max_new, n_text + len(image_paths))
 
         gen_kwargs: dict[str, Any] = {
             "max_tokens": max_new,
@@ -454,7 +494,11 @@ class KlavaMLXVLM:
             on_generation_end(len(token_ids))
 
         text = _decode(self.tokenizer, token_ids)
-        nh, nw = (int(v) for v in bundle["spatial_shapes"])
+        # 진단용 크기 정보는 첫 이미지 것을 남긴다(이미지가 없으면 0)
+        nh, nw, resized_hw = 0, 0, (0, 0)
+        if bundles:
+            nh, nw = (int(v) for v in bundles[0]["spatial_shapes"])
+            resized_hw = tuple(bundles[0]["meta"]["resized_hw"])
         return GenerationOutput(
             text=text,
             text_streamed="".join(pieces),
@@ -473,7 +517,7 @@ class KlavaMLXVLM:
             reported_generation_tokens=int(getattr(last_resp, "generation_tokens", -1))
             if last_resp is not None else -1,
             spatial_shapes=(nh, nw),
-            resized_hw=tuple(bundle["meta"]["resized_hw"]),
+            resized_hw=resized_hw,
         )
 
     def context_limit(self) -> Optional[int]:

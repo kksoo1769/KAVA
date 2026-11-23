@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 
 from kava.data.tokenizer import TOOL_DECLARE, VISION_END, VISION_START
@@ -68,6 +69,71 @@ def build_vlm_messages(prompt: str, history: list[dict] | None = None, num_image
     messages = [*clean_history, {"role": "user", "content": clean_prompt}]
     messages[0] = {**messages[0], "content": f"{image_head(num_images)}\n{messages[0]['content']}"}
     return messages
+
+
+# 한 대화에 넣을 수 있는 이미지 수(입력 이미지와 확대본 합계). 학습 로더(kava.data.vlm.MAX_IMAGES_PER_ROW)와 같다.
+MAX_IMAGES = 3
+
+
+def has_markers(value) -> bool:
+    """값을 JSON 글로 바꿨을 때 리터럴 이미지 자리표시나 특수 토큰이 들어 있는지 확인한다."""
+    text = json.dumps(value, ensure_ascii=False)
+    return strip_markers(text) != text
+
+
+def build_chat_messages(messages: list[dict]) -> tuple[list[dict], list[str]]:
+    """/chat 메시지에 학습 로더(kava.data.vlm.conversation_messages)와 같은 규칙으로 이미지 자리를 넣는다.
+
+    - 입력 이미지(images)는 첫 user 메시지에만 붙일 수 있고, 그 메시지 맨 앞에 넣는다(2장 이상이면 Picture k 줄).
+    - 도구 결과의 이미지(image, 예: zoom_in 확대본)는 그 결과 맨 앞에 번호 없이 넣는다. 첫 user 메시지보다 먼저 올 수 없다.
+    - 모든 글에서 리터럴 자리표시와 특수 토큰을 지운다. 사용자 글로 가짜 이미지 자리나 역할을 만들지 못하게 한다.
+    반환: (템플릿에 넘길 메시지, 이미지 경로를 프롬프트에 나오는 순서대로 모은 목록)
+    """
+    out: list[dict] = []
+    image_paths: list[str] = []
+    seen_user = False
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        content = strip_markers(message.get("content") or "").strip()
+        images = message.get("images") or []
+        image = message.get("image")
+
+        if images and (role != "user" or seen_user):
+            raise ValueError(f"messages[{index}]: 입력 이미지는 첫 user 메시지에만 붙일 수 있습니다.")
+        if image and role != "tool":
+            raise ValueError(f"messages[{index}]: image는 tool 메시지에만 붙일 수 있습니다.")
+        if image and not seen_user:
+            raise ValueError(f"messages[{index}]: 도구 결과 이미지는 첫 user 메시지보다 먼저 올 수 없습니다.")
+
+        if role == "user":
+            if images:
+                content = f"{image_head(len(images))}\n{content}".strip()
+                image_paths.extend(images)
+            seen_user = True
+        if image:
+            content = f"{wrap_image()}\n{content}".strip()
+            image_paths.append(image)
+
+        clean = {"role": role, "content": content}
+        if message.get("tool_calls"):
+            # 호출 인자에 남은 자리표시나 표지는 가짜 이미지 자리나 역할을 만든다(로더도 이런 행을 버린다)
+            if role != "assistant" or has_markers(message["tool_calls"]):
+                raise ValueError(f"messages[{index}]: 도구 호출이 잘못되었습니다.")
+            clean["tool_calls"] = message["tool_calls"]
+        if role == "assistant" and message.get("reasoning_content"):
+            # 템플릿은 마지막 user 질문 뒤의 assistant 턴에서만 이 추론을 다시 넣는다
+            clean["reasoning_content"] = strip_markers(message["reasoning_content"]).strip()
+        out.append(clean)
+
+    if len(image_paths) > MAX_IMAGES:
+        raise ValueError(f"한 대화의 이미지는 {MAX_IMAGES}장까지입니다: {len(image_paths)}장")
+    return out, image_paths
+
+
+def check_tools(tools: list[dict] | None) -> None:
+    """도구 정의에 리터럴 자리표시나 특수 토큰이 있으면 거절한다(로더도 이런 행을 버린다)."""
+    if tools and has_markers(tools):
+        raise ValueError("도구 정의에 쓸 수 없는 문자열(이미지 자리표시나 특수 토큰)이 들어 있습니다.")
 
 
 # 학습 최대 길이(kava.train.vlm_config 의 max_len, DPO 의 --max-len). 텍스트 토큰 기준이고 이미지 자리는 1토큰이다.

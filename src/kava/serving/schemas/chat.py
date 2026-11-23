@@ -6,6 +6,12 @@ class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str | None = None
     tool_calls: list[dict] | None = None
+    # assistant 턴의 추론. 템플릿은 마지막 user 질문 뒤의 턴에서만 다시 넣는다
+    reasoning_content: str | None = None
+    # 입력 이미지 경로. 첫 user 메시지에만 붙일 수 있고, 서버가 학습 규칙대로 이미지 자리를 넣는다
+    images: list[str] | None = None
+    # 도구 결과 이미지 경로(예: zoom_in 확대본). tool 메시지에만 붙일 수 있다
+    image: str | None = None
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]

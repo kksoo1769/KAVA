@@ -43,7 +43,7 @@ def reread(body: KLaVARereadRequest, runtime: RuntimeDep):
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(body: ChatRequest, runtime: RuntimeDep):
-    """텍스트만 주어졌을 때, LM base만으로 응답을 생성."""
+    """메시지 목록으로 응답을 생성. 도구 호출과 도구 결과, 이미지(입력 이미지와 확대본 합계 3장까지)를 함께 받는다."""
     payload = to_chat_payload(body)
     if body.stream:
         return sse_response(runtime, kind="chat", payload=payload)
