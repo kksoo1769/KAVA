@@ -1,10 +1,12 @@
 """에이전트 그래프를 구성."""
+import logging
 from functools import partial
 
-from langchain_core.messages import AIMessage, SystemMessage, message_chunk_to_message
+from kava.tooling import observation_text
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage, message_chunk_to_message
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import tools_condition
 
 from kava_api.adapters.klava import KLaVAError, StreamResult
 from kava_api.dependencies import AgentDependencies
@@ -12,6 +14,8 @@ from kava_api.graph_state import TurnGraphState
 from kava_api.history import to_klava_history
 from kava_api.ocr_merge import merge_ocr_results, render_ocr
 from kava_api.prompts import ROUTER_PROMPT, SYSTEM_TEXT, build_ocr_prompt
+from kava_api.question import messages_of_question
+from kava_api.tools import MAX_TOOL_CALLS, broken_call_output, error_of, limit_output, run_tool
 from kava_api.routing import (
     NODE_OCR_DOC,
     NODE_OCR_MERGE,
@@ -27,6 +31,8 @@ from kava_api.routing import (
     to_img_kind,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def build_agent_graph(deps: AgentDependencies):
     """그래프 구조를 만들고 컴파일."""
@@ -37,7 +43,7 @@ def build_agent_graph(deps: AgentDependencies):
 
     builder.add_node(NODE_ROUTER, bind(router))
     builder.add_node(NODE_TEXT, bind(text))
-    builder.add_node(NODE_TEXT_TOOLS, ToolNode(tools=deps.tools))
+    builder.add_node(NODE_TEXT_TOOLS, run_tools)
     builder.add_node(NODE_OCR_DOC, bind(ocr_doc))
     builder.add_node(NODE_OCR_NUM_ACC, bind(ocr_num_acc))
     builder.add_node(NODE_OCR_NUM_FAST, bind(ocr_num_fast))
@@ -181,3 +187,37 @@ def text(state: TurnGraphState, deps: AgentDependencies) -> dict:
         raise RuntimeError("텍스트 모델 스트림이 청크 없이 끝났습니다.")
 
     return {"messages": [message_chunk_to_message(merged)]}
+
+def run_tools(state: TurnGraphState) -> dict:
+    """마지막 모델 메시지의 도구 호출을 차례로 실행하고 학습 형식의 결과 메시지를 만든다.
+
+    질문 하나에서 MAX_TOOL_CALLS 번을 넘긴 호출은 실행하지 않고 한도 오류 결과를 돌려준다(L1).
+    JSON으로 읽지 못한 호출도 실행하지 않고 오류 결과를 돌려준다(이 호출도 한도에 센다).
+    오류 결과는 로그에 남기고, 바로 앞 결과와 같은 오류를 되풀이했는지도 함께 적는다.
+    """
+    question = messages_of_question(state["messages"])
+    earlier = [msg for msg in question if isinstance(msg, ToolMessage)]
+    used = len(earlier)
+    last_error = error_of(earlier[-1].content) if earlier else None
+
+    last = state["messages"][-1]
+    broken = last.additional_kwargs.get("broken_tool_calls", {})
+    results = []
+    for call in last.tool_calls:
+        if used >= MAX_TOOL_CALLS:
+            output = limit_output()
+        elif call["id"] in broken:
+            # JSON으로 읽지 못한 호출은 실행하지 않고 고쳐 부르도록 알린다
+            output = broken_call_output()
+        else:
+            output = run_tool(call["name"], call["args"])
+        used += 1
+        content = observation_text(call["name"], call["id"], output)
+
+        error = error_of(content)
+        if error is not None:
+            logger.warning("도구 오류 결과: %s %s (같은 오류 반복: %s)", error[0], error[1], error == last_error)
+        last_error = error
+
+        results.append(ToolMessage(content=content, tool_call_id=call["id"], name=call["name"]))
+    return {"messages": results}

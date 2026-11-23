@@ -108,23 +108,25 @@ class AgentDependencies:
     klava: KLaVAPort
     ocr: OCRPort
     text_model: TextPort
+    # 텍스트 모델에 보내는 도구 정의(kava.tooling.TOOL_SCHEMAS 형식)
     tools: list
 
 def build_default_dependencies(settings: AgentSettings | None = None) -> AgentDependencies:
     """설정 값들을 받아 의존성을 반환."""
     from kava_api.adapters.text import ChatKLaVA
-    from kava_api.tools import calculate, web_search
+    from kava_api.tools import TEXT_TOOLS
 
     resolved = settings or AgentSettings.from_env()
     if not os.environ.get("TAVILY_API_KEY"):
-        logger.warning("TAVILY_API_KEY가 없습니다. web_search 도구는 실패 메시지만 반환합니다.")
-    tools = [calculate, web_search]
+        logger.warning("TAVILY_API_KEY가 없습니다. web_search 도구는 실패 결과만 반환합니다.")
+    # 학습 코드의 도구 정의를 그대로 모델에 보낸다
+    tools = TEXT_TOOLS
     return AgentDependencies(
         klava=klava_adapter.KLaVAClient(base_url=resolved.klava_url, timeout=resolved.klava_timeout),
         ocr=ocr_adapter.VisionOCRClient(binary_path=resolved.ocr_binary_path, timeout=resolved.ocr_timeout),
         # 텍스트 경로도 이미지 경로와 같은 추론 서버(KAVA_KLAVA_URL)의 /chat 을 부른다
         text_model=ChatKLaVA(
             url=f"{resolved.klava_url.rstrip('/')}/chat", temperature=resolved.temperature,
-        ).bind_tools(tools),
+        ).bind(tools=tools),
         tools=tools,
     )

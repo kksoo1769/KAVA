@@ -1,6 +1,5 @@
 import json
 import re
-import uuid
 
 import requests
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -11,6 +10,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from kava_api.adapters.klava import DEFAULT_BASE_URL, iter_sse_events
 from kava_api.adapters.screen import THINK_OVERFLOW_MESSAGE, ScreenTextGuard
+from kava_api.question import calls_in_question
 
 
 # 기본 주소다. 에이전트 서버는 KAVA_KLAVA_URL 로 바꾼 주소를 build_default_dependencies 에서 넘긴다.
@@ -29,11 +29,17 @@ def to_chat_messages(messages) -> list[dict]:
             out.append({"role": "user", "content": msg.content})
         elif isinstance(msg, AIMessage):
             prompt = {"role": "assistant", "content": msg.content or ""}
+            reasoning = msg.additional_kwargs.get("reasoning")
+            if reasoning:
+                # 학습처럼 이번 질문의 도구 호출 턴에는 추론을 다시 넣는다(템플릿이 이번 질문의 턴에만 렌더한다)
+                prompt["reasoning_content"] = reasoning
             if msg.tool_calls:
-                prompt["tool_calls"] = [
-                    {"name": tool_call["name"], "arguments": tool_call["args"]}
-                    for tool_call in msg.tool_calls
-                ]
+                broken = msg.additional_kwargs.get("broken_tool_calls", {})
+                prompt["tool_calls"] = []
+                for tool_call in msg.tool_calls:
+                    # 깨진 호출은 모델이 쓴 인자 글을 그대로 보낸다(템플릿이 문자열 인자를 그대로 렌더한다)
+                    arguments = broken.get(tool_call["id"], tool_call["args"])
+                    prompt["tool_calls"].append({"name": tool_call["name"], "arguments": arguments})
             out.append(prompt)
         elif isinstance(msg, ToolMessage):
             out.append({"role": "tool", "content": str(msg.content)})
@@ -41,26 +47,45 @@ def to_chat_messages(messages) -> list[dict]:
             raise ValueError(f"유효하지 않는 메시지 타입: {type(msg)}")
     return out
 
-def parse_tool_calls(answer: str) -> tuple[str, list[dict]]:
-    """답변 본문(answer)에서 tool call를 파싱"""
+BROKEN_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]*)"')
+BROKEN_ARGUMENTS_RE = re.compile(r'"arguments"\s*:\s*(.*)\}\s*$', re.DOTALL)
+
+
+def read_tool_call(text: str) -> dict | None:
+    """<tool_call> 안의 JSON 글을 {"name", "arguments"}로 읽는다. 읽을 수 없으면 None."""
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    arguments = obj.get("arguments", {}) or {}
+    if not isinstance(arguments, dict):
+        return None
+    return {"name": str(obj.get("name", "")), "arguments": arguments}
+
+
+def parse_tool_calls(answer: str, first_number: int = 1) -> tuple[str, list[dict], dict]:
+    """답변 본문(answer)에서 tool call를 파싱.
+
+    호출 번호는 학습 데이터처럼 질문마다 call_1, call_2 순서로 매긴다. first_number 는 이번 호출의 첫 번호다.
+    JSON으로 읽을 수 없는 호출도 번호를 매겨 호출로 남기고, 모델이 쓴 인자 글을 따로 돌려준다.
+    실행 노드는 이 호출에 오류 결과를 돌려주어 모델이 고쳐 부를 수 있게 한다.
+    반환: (호출을 뺀 본문, 호출 목록, {깨진 호출의 번호: 모델이 쓴 인자 글})
+    """
     calls = []
-    n_broken = 0
+    broken = {}
     for match in TOOL_CALL_RE.finditer(answer):
-        try:
-            obj = json.loads(match.group(1))
-        except json.JSONDecodeError: # 형식이 깨진 호출은 개수 세기
-            n_broken += 1
-            continue
-        calls.append({
-            "name": obj.get("name", ""),
-            "args": obj.get("arguments", {}) or {},
-            "id": f"call_{uuid.uuid4().hex[:8]}",
-            "type": "tool_call",
-        })
+        call_id = f"call_{first_number + len(calls)}"
+        call = read_tool_call(match.group(1))
+        if call is None:
+            name = BROKEN_NAME_RE.search(match.group(1))
+            arguments = BROKEN_ARGUMENTS_RE.search(match.group(1))
+            call = {"name": name.group(1) if name else "", "arguments": {}}
+            broken[call_id] = arguments.group(1).strip() if arguments else match.group(1)
+        calls.append({"name": call["name"], "args": call["arguments"], "id": call_id, "type": "tool_call"})
     content = TOOL_CALL_RE.sub("", answer).strip()
-    if n_broken and not calls:
-        content += "\n(도구 호출 형식 오류로 실행되지 않았습니다. 형식을 확인해 다시 시도하세요.)"
-    return content, calls
+    return content, calls, broken
 
 class ChatKLaVA(BaseChatModel):
     """추론 서버의 '/chat'(KLaVA-2의 텍스트 대화)을 부르는 LangChain chat model"""
@@ -90,17 +115,17 @@ class ChatKLaVA(BaseChatModel):
             payload["stream"] = True
         return payload
 
-    def to_message(self, data: dict) -> AIMessage:
-        """채팅 응답을 최종 AIMessage로 변환."""
+    def to_message(self, data: dict, first_number: int = 1) -> AIMessage:
+        """채팅 응답을 최종 AIMessage로 변환. first_number 는 이번 도구 호출의 첫 번호다."""
         if not data.get("think_closed", True):
             # 사고만 한 경우에 질문 단순화를 요청
             return AIMessage(content=THINK_OVERFLOW_MESSAGE)
 
-        content, tool_calls = parse_tool_calls(data["response"])
-        return AIMessage(
-            content=content, tool_calls=tool_calls,
-            additional_kwargs={"reasoning": data.get("reasoning", "")}
-        )
+        content, tool_calls, broken = parse_tool_calls(data["response"], first_number)
+        additional = {"reasoning": data.get("reasoning", "")}
+        if broken:
+            additional["broken_tool_calls"] = broken
+        return AIMessage(content=content, tool_calls=tool_calls, additional_kwargs=additional)
 
     # over-ride
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
@@ -108,7 +133,7 @@ class ChatKLaVA(BaseChatModel):
 
         response = requests.post(self.url, json=payload, timeout=self.timeout)
         response.raise_for_status()
-        msg = self.to_message(response.json())
+        msg = self.to_message(response.json(), calls_in_question(messages) + 1)
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
     # over-ride
@@ -140,7 +165,7 @@ class ChatKLaVA(BaseChatModel):
             # 완료 이벤트가 없으면 도구 호출을 포함한 최종 응답을 확정할 수 없다
             raise RuntimeError("/chat 스트림이 done 이벤트 없이 끊겼습니다.")
 
-        msg = self.to_message(data)
+        msg = self.to_message(data, calls_in_question(messages) + 1)
 
         # LangChain이 병합할 수 있도록 도구 인자를 JSON 문자열로 전달한다
         tool_chunks = []
