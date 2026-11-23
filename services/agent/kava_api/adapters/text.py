@@ -19,8 +19,8 @@ CHAT_URL = f"{DEFAULT_BASE_URL}/chat"
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
-def to_exaone_messages(messages) -> list[dict]:
-    """LangChain 메시지를 EXAONE 템플릿 list로 파싱"""
+def to_chat_messages(messages) -> list[dict]:
+    """LangChain 메시지를 /chat 요청의 messages 목록(KLaVA 템플릿에 넣을 형식)으로 바꾼다."""
     out = []
     for msg in messages:
         if isinstance(msg, SystemMessage):
@@ -62,8 +62,8 @@ def parse_tool_calls(answer: str) -> tuple[str, list[dict]]:
         content += "\n(도구 호출 형식 오류로 실행되지 않았습니다. 형식을 확인해 다시 시도하세요.)"
     return content, calls
 
-class ChatEXAONE(BaseChatModel):
-    """'/chat' 앤드포인트를 사용하는 LangChain 기반 chat model"""
+class ChatKLaVA(BaseChatModel):
+    """추론 서버의 '/chat'(KLaVA-2의 텍스트 대화)을 부르는 LangChain chat model"""
     url: str = CHAT_URL
     temperature: float = 0.1
     max_new_tokens: int = 8192 # 학습 길이. 서버가 프롬프트 길이만큼 줄인다
@@ -79,7 +79,7 @@ class ChatEXAONE(BaseChatModel):
     def build_payload(self, messages, tools=None, stream: bool = False) -> dict:
         """일반 응답과 스트리밍 응답에 공통으로 사용할 요청 본문을 생성."""
         payload = {
-            "messages": to_exaone_messages(messages),
+            "messages": to_chat_messages(messages),
             "temperature": self.temperature,
             "max_new_tokens": self.max_new_tokens,
             "enable_thinking": self.enable_thinking,
@@ -160,4 +160,4 @@ class ChatEXAONE(BaseChatModel):
 
     @property
     def _llm_type(self) -> str:
-        return "exaone-shared-runtime"
+        return "klava-chat"

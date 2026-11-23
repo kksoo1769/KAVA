@@ -3,7 +3,7 @@ flowchart TD
     START(["사용자 요청"]) --> ROUTER{"router<br/>이미지 유무·종류 판별"}
 
     %% 텍스트 경로
-    ROUTER -->|"이미지 없음<br/>text-only"| TEXT["text<br/>EXAONE 응답 생성"]
+    ROUTER -->|"이미지 없음<br/>text-only"| TEXT["text<br/>KLaVA-2 텍스트 응답 생성"]
     TEXT --> CONDITION{"도구 호출 필요?"}
     CONDITION -->|"아니요"| END(["최종 응답"])
     CONDITION -->|"예"| TOOLS["text_tools"]

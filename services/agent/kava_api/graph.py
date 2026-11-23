@@ -51,7 +51,7 @@ def build_agent_graph(deps: AgentDependencies):
         routing_task,
         [NODE_TEXT, NODE_VISION, NODE_OCR_DOC, NODE_OCR_NUM_ACC, NODE_OCR_NUM_FAST, NODE_VISION_WITH_OCR],
     )
-    # text-only 경로는 원 LM(EXAONE-4.0-1.2B) ReAct
+    # text-only 경로는 KLaVA-2가 /chat 으로 답하며 도구 호출과 결과 반영을 반복한다(ReAct)
     builder.add_conditional_edges(
         NODE_TEXT,
         tools_condition,

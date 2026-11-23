@@ -112,7 +112,7 @@ class AgentDependencies:
 
 def build_default_dependencies(settings: AgentSettings | None = None) -> AgentDependencies:
     """설정 값들을 받아 의존성을 반환."""
-    from kava_api.adapters.text import ChatEXAONE
+    from kava_api.adapters.text import ChatKLaVA
     from kava_api.tools import calculate, web_search
 
     resolved = settings or AgentSettings.from_env()
@@ -123,7 +123,7 @@ def build_default_dependencies(settings: AgentSettings | None = None) -> AgentDe
         klava=klava_adapter.KLaVAClient(base_url=resolved.klava_url, timeout=resolved.klava_timeout),
         ocr=ocr_adapter.VisionOCRClient(binary_path=resolved.ocr_binary_path, timeout=resolved.ocr_timeout),
         # 텍스트 경로도 이미지 경로와 같은 추론 서버(KAVA_KLAVA_URL)의 /chat 을 부른다
-        text_model=ChatEXAONE(
+        text_model=ChatKLaVA(
             url=f"{resolved.klava_url.rstrip('/')}/chat", temperature=resolved.temperature,
         ).bind_tools(tools),
         tools=tools,
