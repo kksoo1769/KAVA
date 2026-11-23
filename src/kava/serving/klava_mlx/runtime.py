@@ -13,7 +13,6 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -34,22 +33,17 @@ __all__ = ["MLXSharedRuntime", "MLXRuntimeConfig", "Job", "RESIZE_BACKEND", "MLX
 # 전처리 백엔드는 상수다. 환경변수로 바꿀 수 없다(모듈 docstring 참고).
 RESIZE_BACKEND = "numpy_aa"
 
-# <ckpt_dir>/mlx/ 아래 모델 디렉터리 이름
-# 양자화 변환본은 쓰지 않는다. 4bit는 한국어 품질이 무너지고(실측 한글 문자 비율 0.91 -> 0.07)
-# 8bit는 VLM prefill(TTFT)이 torch 대비 느려 이득이 없다. bf16 하나만 지원한다.
-_MODEL_DIR_NAME = "exaone4-1.2b-bf16"
+def check_klava2_checkpoint(ckpt_dir: str | os.PathLike) -> None:
+    """KLaVA-2(언어 모델 전체를 학습해 어댑터가 없는 체크포인트)만 받는다.
 
-
-def is_full_checkpoint(ckpt_dir: str | os.PathLike) -> bool:
-    """meta.json 의 lm_mode 가 "full" 이면 LoRA 없이 언어 모델 전체를 학습한 체크포인트다(KLaVA-2).
-
-    meta.json 이 없으면 False 를 돌려준다. 없는 파일은 validate() 가 한꺼번에 알려 준다.
+    meta.json 의 lm_mode 가 "full" 이 아니면 LoRA 어댑터를 얹던 KLaVA-1 이거나 학습 중간 결과다.
     """
-    meta_path = Path(ckpt_dir) / "meta.json"
-    if not meta_path.is_file():
-        return False
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    return meta.get("lm_mode") == "full"
+    meta = json.loads((Path(ckpt_dir) / "meta.json").read_text(encoding="utf-8"))
+    if meta.get("lm_mode") != "full":
+        raise ValueError(
+            f"KLaVA-2 체크포인트만 지원한다: {ckpt_dir} 의 meta.json lm_mode={meta.get('lm_mode')!r} "
+            "(KLaVA-2는 'full'). KLaVA-1(LoRA 어댑터) 경로는 더 이상 지원하지 않는다."
+        )
 
 # torch 판이 lm.generate(top_p=0.95) 로 쓰는 값. do_sample 일 때만 적용된다.
 TOP_P = 0.95
@@ -62,23 +56,14 @@ class MLXRuntimeConfig:
 
     ckpt_dir: str
     model_dir: str
-    adapter_dir: str | None # 전체 미세조정 체크포인트(KLaVA-2)는 어댑터가 없어 None
     prefill_step_size: int = 2048
 
     @classmethod
     def from_env(cls, ckpt_dir: str | os.PathLike | None = None) -> "MLXRuntimeConfig":
         ckpt = str(ckpt_dir) if ckpt_dir is not None else default_ckpt_dir()
 
-        # 명시하지 않은 경로는 체크포인트 디렉터리에서 만든다
-        root = mlx_root(ckpt)
-        if is_full_checkpoint(ckpt):
-            # KLaVA-2: convert-full 로 바꾼 언어 모델 폴더를 그대로 쓰고, 얹을 어댑터는 없다
-            model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(root / FULL_DIR_NAME)
-            adapter_dir = None
-        else:
-            # KLaVA-1: 원래 EXAONE 변환본에 LoRA 어댑터를 얹는다
-            model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(root / _MODEL_DIR_NAME)
-            adapter_dir = os.environ.get("KLAVA_MLX_ADAPTER_DIR") or str(root / "lora-mlx")
+        # 명시하지 않으면 convert-full 이 만든 체크포인트 아래 언어 모델 폴더를 쓴다
+        model_dir = os.environ.get("KLAVA_MLX_MODEL_DIR") or str(mlx_root(ckpt) / FULL_DIR_NAME)
 
         raw_prefill = os.environ.get("KLAVA_MLX_PREFILL_STEP")
         prefill = int(raw_prefill) if raw_prefill else 2048
@@ -88,7 +73,6 @@ class MLXRuntimeConfig:
         return cls(
             ckpt_dir=ckpt,
             model_dir=model_dir,
-            adapter_dir=adapter_dir,
             prefill_step_size=prefill,
         )
 
@@ -100,10 +84,6 @@ class MLXRuntimeConfig:
                                                  "vision_encoder.safetensors", MARKER_EMBEDDINGS_FILE]),
             ("KLAVA_MLX_MODEL_DIR", Path(self.model_dir), ["config.json"]),
         ]
-        # 어댑터가 없는 전체 미세조정 체크포인트는 어댑터 폴더를 확인하지 않는다
-        if self.adapter_dir is not None:
-            checks.append(("KLAVA_MLX_ADAPTER_DIR", Path(self.adapter_dir),
-                           ["adapter_config.json", "adapters.safetensors"]))
         for label, path, needed in checks:
             if not path.is_dir():
                 missing.append(f"{label}: 디렉터리가 없다: {path}")
@@ -113,18 +93,10 @@ class MLXRuntimeConfig:
                     missing.append(f"{label}: {f} 가 없다: {path / f}")
         if missing:
             py = REPO_ROOT / ".venv" / "bin" / "python"
-            if self.adapter_dir is None:
-                fix = (
-                    f"  {py} -m kava.serving.klava_mlx.convert convert-full --ckpt {self.ckpt_dir} "
-                    "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n\n"
-                )
-            else:
-                fix = (
-                    f"  {py} -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
-                    f"  {py} -m kava.serving.klava_mlx.convert convert-base\n"
-                    f"  {py} -m kava.serving.klava_mlx.convert convert-lora\n"
-                    f"  {py} -m kava.serving.klava_mlx.convert verify\n\n"
-                )
+            fix = (
+                f"  {py} -m kava.serving.klava_mlx.convert convert-full --ckpt {self.ckpt_dir} "
+                "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n\n"
+            )
             raise FileNotFoundError(
                 "MLX 런타임 아티팩트가 없어서 서버를 띄울 수 없다.\n\n"
                 "없는 것:\n  " + "\n  ".join(missing) + "\n\n"
@@ -136,6 +108,7 @@ class MLXRuntimeConfig:
                 "긴 지연을 일으킬 수 있다. 조용한 폴백은 '원인 모를 느려짐'이 되고, "
                 "명시적 실패는 '설정이 틀렸다'가 된다. 후자가 낫다."
             )
+        check_klava2_checkpoint(self.ckpt_dir)
 
 
 # torch 런타임과 같은 작업 형식을 사용한다
@@ -152,7 +125,7 @@ class Job:
 
 # 런타임
 class MLXSharedRuntime:
-    """EXAONE을 한 번만 로드하여 KLaVA(adapter on)와 Supervisor(adapter off)에 공유.
+    """KLaVA-2를 한 번만 로드해 이미지 요청(/generate)과 텍스트 대화 요청(/chat)에 함께 쓴다.
 
     kava.serving.runtime.SharedRuntime 의 MLX 판. 시그니처와 반환 타입이 같다.
     """
@@ -172,12 +145,9 @@ class MLXSharedRuntime:
                 "torchvision 참조와 픽셀 원소의 최대 14.5%에서 어긋납니다."
             )
 
-        # KLaVA-1은 어댑터를 켠 상태로 로드하고, 어댑터가 없는 KLaVA-2는 언어 모델만 로드한다
         self.vlm = load_klava_mlx(
             lm_dir=self.config.model_dir,
             ckpt_dir=self.config.ckpt_dir,
-            adapter_path=self.config.adapter_dir,
-            enable_lora=self.config.adapter_dir is not None,
             dtype=mx.bfloat16,
             verbose=False,
         )
@@ -220,7 +190,7 @@ class MLXSharedRuntime:
                 "KLAVA_BACKEND=torch 로 우회할 수 있다."
             ) from exc
 
-# EOS와 adapter
+    # EOS 확인
     def _check_eos(self) -> dict:
         try:
             eot = self.tokenizer.convert_tokens_to_ids(ENDOFTURN)
@@ -238,31 +208,6 @@ class MLXSharedRuntime:
             "mlx_eos_token_ids": mlx_eos,
             "reason": None if ok else f"{ENDOFTURN} 가 mlx eos_token_ids 에 없다",
         }
-
-    @contextmanager
-    def _adapter(self, on: bool):
-        """요청에 따라 LoRA 어댑터와 학습한 표지 행을 함께 켜거나 끄는 컨텍스트.
-
-        끄면 감독 대화가 원래 EXAONE을 쓰도록 표지 행도 원래 값으로 되돌린다.
-        KLaVA-2는 어댑터가 없고 언어 모델에 학습한 표지 행이 이미 들어 있어 바뀌는 것이 없다.
-        """
-        lora = self.vlm.lora
-        prev_lora = lora.enabled if lora is not None else None
-        prev_markers = self.vlm.markers_enabled
-        if lora is not None:
-            lora.set(on)
-        self.vlm.set_markers(on)
-        try:
-            yield
-        finally:
-            if lora is not None:
-                lora.set(prev_lora)
-            self.vlm.set_markers(prev_markers)
-
-    @property
-    def lora_enabled(self) -> bool:
-        """진단용. 테스트가 어댑터 상태 전이를 확인할 때 쓴다."""
-        return bool(self.vlm.lora is not None and self.vlm.lora.enabled)
 
     # 캐시 정리
     def cleanup_device_cache(self):
@@ -290,7 +235,7 @@ class MLXSharedRuntime:
             try:
                 if job.kind == "vlm": # KLaVA 요청인 경우
                     result = self.run_vlm(**job.payload, on_token=on_token)
-                elif job.kind == "chat": # Supervisor 요청인 경우
+                elif job.kind == "chat": # 텍스트 대화 요청인 경우
                     result = self.run_chat(**job.payload, on_token=on_token)
                 else:
                     raise ValueError(f"알 수 없는 job: {job.kind}")
@@ -375,28 +320,27 @@ class MLXSharedRuntime:
         enable_thinking: bool = True,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """LoRA를 적용해 KLaVA의 단일 턴과 여러 턴 요청을 처리. think는 기본으로 켠다.
+        """이미지가 있는 단일 턴과 여러 턴 요청을 처리. think는 기본으로 켠다.
 
         반환: {"response", "reasoning", "think_closed"} (torch 런타임과 같은 형식).
         """
         if max_new_tokens <= 0:
             raise ValueError("max_new_tokens는 1 이상이어야 합니다.")
 
-        with self._adapter(True):
-            out = self.vlm.generate(
-                image_path=img_path,
-                prompt=prompt,
-                history=history,
-                max_new_tokens=max_new_tokens,
-                temperature=float(temperature),
-                enable_thinking=enable_thinking,
-                prefill_step_size=self.config.prefill_step_size,
-                resize_backend=RESIZE_BACKEND,
-                sampler=self._sampler(temperature),
-                on_token=on_token,
-                max_text_len=TRAIN_MAX_TEXT_LEN,
-                stop_on_loop=True,
-            )
+        out = self.vlm.generate(
+            image_path=img_path,
+            prompt=prompt,
+            history=history,
+            max_new_tokens=max_new_tokens,
+            temperature=float(temperature),
+            enable_thinking=enable_thinking,
+            prefill_step_size=self.config.prefill_step_size,
+            resize_backend=RESIZE_BACKEND,
+            sampler=self._sampler(temperature),
+            on_token=on_token,
+            max_text_len=TRAIN_MAX_TEXT_LEN,
+            stop_on_loop=True,
+        )
         # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length" 다
         return split_thinking(out.text, enable_thinking, finished=out.finish_reason == "stop")
 
@@ -410,18 +354,16 @@ class MLXSharedRuntime:
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """Supervisor(텍스트) 요청을 처리.
+        """이미지가 없는 텍스트 대화 요청을 처리.
 
-        KLaVA-2(어댑터 없음)는 이미지 경로와 같은 KLaVA 템플릿을 쓴다. 학습한 형식과 같고, 에이전트 입력
-        50문항 실측(2026-11, think 켬)에서 원래 EXAONE 템플릿과 두 문항 차이로 비슷했다.
-        KLaVA-1은 어댑터를 꺼서 원래 EXAONE으로 답하므로 원래 EXAONE-4.0 템플릿을 쓴다.
+        이미지 요청과 같은 KLaVA 템플릿을 쓴다. 학습한 형식과 같고, 에이전트 입력 50문항
+        실측(2026-11, think 켬)에서 원래 EXAONE 템플릿과 두 문항 차이로 비슷했다.
         """
-        # None 이면 lm_dir 토크나이저에 든 원래 EXAONE-4.0 템플릿을 쓴다
-        template = self.vlm.chat_template if self.config.adapter_dir is None else None
+        # lm_dir 토크나이저에는 원래 EXAONE-4.0 템플릿이 들어 있어 KLaVA 템플릿을 명시한다
         prompt_ids = self.tokenizer.apply_chat_template(
             messages,
             tools=tools,
-            chat_template=template,
+            chat_template=self.vlm.chat_template,
             enable_thinking=enable_thinking,
             add_generation_prompt=True,
             tokenize=True,
@@ -429,10 +371,9 @@ class MLXSharedRuntime:
         prompt_ids = [int(t) for t in prompt_ids]
         max_new_tokens = generation_budget(max_new_tokens, len(prompt_ids))
 
-        with self._adapter(False):
-            token_ids = self._generate_chat_ids(
-                prompt_ids, max_new_tokens, temperature, on_token=on_token
-            )
+        token_ids = self._generate_chat_ids(
+            prompt_ids, max_new_tokens, temperature, on_token=on_token
+        )
 
         # 종료 토큰으로 멈췄으면 마지막 토큰이 종료 토큰이다(한도로 멈추면 아니다)
         finished = bool(token_ids) and token_ids[-1] in self.tokenizer.eos_token_ids
@@ -490,13 +431,10 @@ class MLXSharedRuntime:
             "device": self.device,
             "ckpt_dir": self.config.ckpt_dir,
             "model_dir": self.config.model_dir,
-            "adapter_dir": self.config.adapter_dir,
             "prefill_step_size": self.config.prefill_step_size,
             "resize_backend": RESIZE_BACKEND,
             "lm_id": self.lm_id,
             "max_num_patches": self.max_num_patches,
-            "lora_enabled": self.lora_enabled,
-            "n_lora_layers": (self.vlm.lora.n_lora_layers() if self.vlm.lora else 0),
             "eos_check": self.eos_check,
             "top_p": TOP_P,
         }

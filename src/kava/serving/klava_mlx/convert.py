@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MLX 모델과 어댑터를 준비하고 검증하는 명령줄 도구."""
+"""KLaVA-2 MLX 언어 모델 폴더를 준비하고 검증하는 명령줄 도구."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import struct
-import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,7 +18,6 @@ from . import default_ckpt_dir, mlx_root
 DEFAULT_MODEL_ID = "LGAI-EXAONE/EXAONE-4.0-1.2B"
 # KLAVA_CKPT 를 존중한다. 서버(runtime.py)가 읽는 것과 같은 규칙이어야 한다.
 DEFAULT_CKPT = Path(default_ckpt_dir())
-DEFAULT_ADAPTER = DEFAULT_CKPT / "adapter"
 
 GIB = 1024**3
 
@@ -288,19 +286,8 @@ def verify_tokenizer(model_dir: Path) -> list[str]:
 
 # convert-base
 def out_dir_for_base(ckpt: str | os.PathLike | None = None) -> Path:
-    """<ckpt>/mlx/exaone4-1.2b-bf16. 이름은 runtime._MODEL_DIR_NAME 과 맞아야 한다."""
+    """<ckpt>/mlx/exaone4-1.2b-bf16. convert-full 이 설정 파일과 토크나이저를 가져오는 원래 EXAONE 변환본이다."""
     return mlx_root(ckpt) / "exaone4-1.2b-bf16"
-
-
-def portable_path(path: Path, base: Path) -> str:
-    """기록용 경로를 base 기준 상대 경로로 바꾼다.
-
-    가중치와 함께 공개되는 파일에 개인 절대 경로가 남지 않도록, base 밖이면 폴더 이름만 남긴다.
-    """
-    try:
-        return str(path.resolve().relative_to(base.resolve()))
-    except ValueError:
-        return path.name
 
 
 def cmd_convert_base(args) -> int:
@@ -485,272 +472,11 @@ def cmd_convert_full(args) -> int:
     return 0
 
 
-# PEFT와 MLX의 행렬 배치가 달라 LoRA 가중치를 전치한다
-PEFT_PREFIX = "base_model.model.model."
-LORA_KEY_RE_SRC = r"^model\.layers\.(\d+)\.(self_attn|mlp)\.(q|k|v|o|gate|up|down)_proj\.lora_[ab]$"
-
-# linear_to_lora_layers는 TransformerBlock 내부의 상대 경로를 사용한다
-MLX_LORA_KEYS = [
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
-]
-
-
-def peft_key_to_mlx(key: str) -> Optional[tuple[str, str]]:
-    """PEFT 텐서 키를 mlx-lm 키로 바꾼다. 반환: (mlx_key, 'a'|'b') 또는 None."""
-    if not key.startswith(PEFT_PREFIX):
-        return None
-    tail = key[len(PEFT_PREFIX):] # model.layers.N.self_attn.q_proj.lora_A.weight
-    if tail.endswith(".lora_A.weight"):
-        which = "a"
-        base = tail[: -len(".lora_A.weight")]
-    elif tail.endswith(".lora_B.weight"):
-        which = "b"
-        base = tail[: -len(".lora_B.weight")]
-    else:
-        return None
-    return f"model.{base}.lora_{which}", which
-
-
-def _lora_scale_from_config(cfg: dict) -> float:
-    """PEFT 설정에서 MLX LoRA scale을 계산."""
-    if cfg.get("use_rslora"):
-        raise ValueError("use_rslora=true 인 어댑터는 지원하지 않는다 (scale 식이 alpha/sqrt(r) 이다)")
-    if cfg.get("use_dora"):
-        raise ValueError("use_dora=true 인 어댑터는 지원하지 않는다 (fine_tune_type=dora 경로가 필요하다)")
-    r = cfg.get("r")
-    alpha = cfg.get("lora_alpha")
-    if not r or alpha is None:
-        raise ValueError(f"adapter_config.json에 r과 lora_alpha가 없다: r={r!r} alpha={alpha!r}")
-    if cfg.get("rank_pattern") or cfg.get("alpha_pattern"):
-        raise ValueError("rank_pattern과 alpha_pattern이 비어 있지 않다: 레이어별 scale이 필요하다")
-    return float(alpha) / float(r)
-
-
-def cmd_convert_lora(args) -> int:
-    _hr("convert-lora: PEFT: mlx-lm 어댑터" + ("  [DRY RUN]" if args.dry_run else ""))
-
-    ckpt = Path(args.ckpt).expanduser()
-    # --adapter 를 안 주면 체크포인트 안의 PEFT 어댑터를 쓴다(같은 체크포인트에서 나온 것).
-    adapter_dir = Path(args.adapter).expanduser() if args.adapter else ckpt / "adapter"
-    cfg_path = adapter_dir / "adapter_config.json"
-    w_path = adapter_dir / "adapter_model.safetensors"
-    out_dir = Path(args.out).expanduser() if args.out else mlx_root(ckpt) / "lora-mlx"
-
-    print(f"입력 어댑터    : {adapter_dir}")
-    for p in (cfg_path, w_path):
-        mark = "OK  " if p.is_file() else "MISS"
-        size = f"{p.stat().st_size:>14,} B" if p.is_file() else ""
-        print(f"  {mark} {p.name:28s}{size}")
-    if not cfg_path.is_file() or not w_path.is_file():
-        print("\n중단: 어댑터 파일이 없다.")
-        return 2
-
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    try:
-        scale = _lora_scale_from_config(cfg)
-    except ValueError as exc:
-        print(f"\n중단: {exc}")
-        return 2
-
-    r = int(cfg["r"])
-    alpha = int(cfg["lora_alpha"])
-    print(f"\nLoRA 하이퍼파라미터 (adapter_config.json 에서 읽음)")
-    print(f"  r            = {r}")
-    print(f"  lora_alpha   = {alpha}")
-    print(f"  scale        = alpha / r = {alpha} / {r} = {scale}")
-    print(f"  lora_dropout = {cfg.get('lora_dropout')} (추론 전용이라 0.0 으로 내보낸다)")
-    print(f"  target_modules = {sorted(cfg.get('target_modules') or [])}")
-
-    # 체크포인트에서 확인한 scale과 일치하는지 검사한다
-    if abs(scale - 2.0) > 1e-9:
-        print(
-            f"\n중단: scale 이 2.0 이 아니다 (={scale}). 사전 조사에서 이 체크포인트는 "
-            "alpha=128, r=64: scale=2.0 으로 확인됐다. 값이 달라졌다면 어댑터가 바뀐 "
-            "것이므로, 확인 없이 진행하면 안 된다."
-        )
-        return 2
-    print("  검증: scale == 2.0  (사전 조사 값과 일치)")
-
-    if cfg.get("modules_to_save"):
-        print(f"\n중단: modules_to_save={cfg['modules_to_save']}: mlx 어댑터 포맷으로 못 옮긴다.")
-        return 2
-    if cfg.get("bias", "none") != "none" or cfg.get("lora_bias"):
-        print(f"\n중단: bias 가 학습됐다 (bias={cfg.get('bias')}, lora_bias={cfg.get('lora_bias')}).")
-        return 2
-
-    # 텐서 헤더로 변환 계획을 확인한다
-    hdr = read_safetensors_header(w_path)
-    src_keys = [k for k in hdr if k != "__metadata__"]
-    print(f"\n소스 텐서      : {len(src_keys)}개")
-
-    mapped: dict[str, tuple[str, str, list[int], str]] = {}
-    unmapped: list[str] = []
-    for k in src_keys:
-        conv = peft_key_to_mlx(k)
-        if conv is None:
-            unmapped.append(k)
-            continue
-        mlx_key, which = conv
-        shape = list(hdr[k]["shape"])
-        mapped[k] = (mlx_key, which, shape, hdr[k]["dtype"])
-
-    if unmapped:
-        print(f"  매핑 실패 {len(unmapped)}개:")
-        for k in unmapped[:10]:
-            print("   -", k)
-        print("\n중단: 매핑되지 않는 키가 있어 어댑터를 일부만 적용할 수 없습니다.")
-        return 2
-
-# 키 형태와 shape 검증
-    import re # noqa: PLC0415
-
-    key_re = re.compile(LORA_KEY_RE_SRC)
-    problems: list[str] = []
-    layer_ids: set[int] = set()
-    for src, (mlx_key, which, shape, dtype) in mapped.items():
-        m = key_re.match(mlx_key)
-        if not m:
-            problems.append(f"{mlx_key}: mlx 키 패턴에 맞지 않는다")
-            continue
-        layer_ids.add(int(m.group(1)))
-        if len(shape) != 2:
-            problems.append(f"{src}: 2차원이 아니다 shape={shape}")
-            continue
-        # PEFT: A=(r, in), B=(out, r): 전치 후 a=(in, r), b=(r, out)
-        if which == "a" and shape[0] != r:
-            problems.append(f"{src}: lora_A 의 첫 차원이 r({r})이 아니다 shape={shape}")
-        if which == "b" and shape[1] != r:
-            problems.append(f"{src}: lora_B 의 둘째 차원이 r({r})이 아니다 shape={shape}")
-
-    n_layers = (max(layer_ids) + 1) if layer_ids else 0
-    expected = n_layers * len(MLX_LORA_KEYS) * 2
-    print(f"  레이어 인덱스  : 0 ~ {max(layer_ids) if layer_ids else -1} (총 {len(layer_ids)}개)")
-    print(f"  기대 텐서 수   : {n_layers} 레이어 x {len(MLX_LORA_KEYS)} 모듈 x 2 = {expected}")
-    if len(mapped) != expected:
-        problems.append(f"텐서 수 불일치: 실제 {len(mapped)} != 기대 {expected}")
-    if len(layer_ids) != n_layers:
-        problems.append(f"레이어 인덱스에 구멍이 있다: {sorted(set(range(n_layers)) - layer_ids)}")
-
-    if problems:
-        print("\n검증 문제:")
-        for p in problems:
-            print("  -", p)
-        print("\n중단.")
-        return 2
-    print("  검증: 키 패턴과 shape 및 개수 모두 정상")
-
-    adapter_config = {
-        "fine_tune_type": "lora",
-        "num_layers": n_layers,
-        "lora_parameters": {
-            "rank": r,
-            "scale": scale,
-            "dropout": 0.0,
-            "keys": MLX_LORA_KEYS,
-        },
-        # 아래는 mlx-lm 이 안 읽는 기록용 필드. 나중에 이 파일만 보고도 출처를 알 수 있게 한다.
-        "_source": {
-            "peft_adapter": portable_path(adapter_dir, ckpt),
-            "peft_version": cfg.get("peft_version"),
-            "base_model_name_or_path": cfg.get("base_model_name_or_path"),
-            "lora_alpha": alpha,
-            "r": r,
-            "lora_dropout_original": cfg.get("lora_dropout"),
-            "note": (
-                "scale 은 adapter_config.json 의 lora_alpha/r 에서 계산했다. "
-                "mlx 의 LoRALinear.from_base 기본값 20.0 을 쓰면 10배 틀린다. "
-                "dropout 은 추론 전용이라 0.0 으로 내보냈다(load_adapters 가 model.eval() 을 "
-                "부르므로 어차피 비활성이지만, 명시가 안전하다)."
-            ),
-        },
-    }
-
-    print(f"\n출력 경로      : {out_dir}")
-    print("  adapters.safetensors      (텐서 %d개, dtype=%s)" % (len(mapped), args.lora_dtype))
-    print("  adapter_config.json:")
-    for line in json.dumps(
-        {k: v for k, v in adapter_config.items() if k != "_source"},
-        indent=2, ensure_ascii=False,
-    ).splitlines():
-        print("    " + line)
-
-    if args.dry_run:
-        print("\n샘플 키 매핑 (앞 4개)")
-        for src in sorted(mapped)[:4]:
-            mlx_key, which, shape, dtype = mapped[src]
-            out_shape = [shape[1], shape[0]]
-            print(f"  {src}")
-            print(f"   : {mlx_key}   {shape} 를 전치해 {out_shape}  ({dtype}: {args.lora_dtype})")
-        print("\nDRY RUN: 여기서 멈춘다. safetensors 헤더만 읽었고 텐서 데이터는 안 읽었다.")
-        print("다음 단계 (실제 변환):")
-        print("  python -m kava.serving.klava_mlx.convert convert-lora")
-        return 0
-
-    # 가중치 변환
-    import mlx.core as mx # noqa: PLC0415
-
-    dtype_map = {"float32": mx.float32, "bfloat16": mx.bfloat16, "float16": mx.float16}
-    target_dtype = dtype_map[args.lora_dtype]
-
-    print("\n[변환] safetensors 로드 중...")
-    src_tensors = mx.load(str(w_path))
-    out_tensors: dict[str, Any] = {}
-    for src, (mlx_key, which, shape, _dtype) in mapped.items():
-        # .T 는 mlx 에서 lazy view 다. 저장 시점에 실제로 평가된다.
-        out_tensors[mlx_key] = src_tensors[src].T.astype(target_dtype)
-    mx.eval(out_tensors)
-    del src_tensors
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    mx.save_safetensors(str(out_dir / "adapters.safetensors"), out_tensors)
-    (out_dir / "adapter_config.json").write_text(
-        json.dumps(adapter_config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    print(f"[변환] 완료: {out_dir}")
-
-    # 변환 결과 검증
-    print("\n되읽기 검증")
-    out_hdr = read_safetensors_header(out_dir / "adapters.safetensors")
-    out_keys = [k for k in out_hdr if k != "__metadata__"]
-    v_problems: list[str] = []
-    if len(out_keys) != expected:
-        v_problems.append(f"텐서 수 {len(out_keys)} != 기대 {expected}")
-    for k in out_keys:
-        if not key_re.match(k):
-            v_problems.append(f"{k}: mlx 키 패턴 위반")
-            continue
-        # 모듈 경로가 mlx 가 실제로 만드는 경로 집합 안에 있는지
-        rel = k.split(".", 3)[3].rsplit(".", 1)[0] # self_attn.q_proj
-        if rel not in MLX_LORA_KEYS:
-            v_problems.append(f"{k}: 모듈 경로 {rel!r} 가 lora_parameters.keys 에 없다")
-        shape = out_hdr[k]["shape"]
-        if k.endswith(".lora_a") and shape[1] != r:
-            v_problems.append(f"{k}: lora_a 둘째 차원이 r 이 아니다 {shape}")
-        if k.endswith(".lora_b") and shape[0] != r:
-            v_problems.append(f"{k}: lora_b 첫째 차원이 r 이 아니다 {shape}")
-    if v_problems:
-        print("검증 실패:")
-        for p in v_problems[:20]:
-            print("  -", p)
-        return 3
-    print(f"  OK   텐서 {len(out_keys)}개, 키 패턴과 모듈 경로 및 shape 정상")
-    size = (out_dir / "adapters.safetensors").stat().st_size
-    print(f"  OK   adapters.safetensors {_fmt_bytes(size)}")
-    print("\n사용법: mlx_lm.load(model_dir, adapter_path=%r)" % str(out_dir))
-    return 0
-
-
 # verify
 def cmd_verify(args) -> int:
     ckpt = Path(args.ckpt).expanduser()
-    # --model 을 안 주면 서버 기본값(bf16)을 검증한다. 서버가 실제로 읽는 그 경로다.
-    model_dir = Path(args.model).expanduser() if args.model else out_dir_for_base(ckpt)
+    # --model 을 안 주면 convert-full 이 만든 bf16 언어 모델 폴더를 검증한다
+    model_dir = Path(args.model).expanduser() if args.model else out_dir_for_full(ckpt)
     if not model_dir.is_absolute():
         model_dir = (REPO_ROOT / model_dir).resolve()
 
@@ -782,19 +508,6 @@ def cmd_verify(args) -> int:
             if cfg.get("model_type") != "exaone4":
                 problems.append(f"model_type 이 exaone4 가 아니다: {cfg.get('model_type')}")
 
-    # --adapter 를 안 주면 서버 기본 어댑터를 검증한다(--no-adapter 로 끌 수 있다).
-    ad_arg = args.adapter if args.adapter else (None if args.no_adapter else str(mlx_root(ckpt) / "lora-mlx"))
-    if ad_arg:
-        ad = Path(ad_arg).expanduser()
-        if not ad.is_absolute():
-            ad = (REPO_ROOT / ad).resolve()
-        print(f"어댑터         : {ad}")
-        for name in ("adapter_config.json", "adapters.safetensors"):
-            p = ad / name
-            print(f"  {'OK  ' if p.is_file() else 'MISS'} {name}")
-            if not p.is_file():
-                problems.append(f"어댑터 파일 없음: {p}")
-
     print(f"\n생성 계획      : greedy {VERIFY_MAX_TOKENS} 토큰")
     print(f"  프롬프트     : {VERIFY_PROMPT}")
 
@@ -817,7 +530,7 @@ def cmd_verify(args) -> int:
 
     mx.reset_peak_memory()
     print("\n[load] ...")
-    model, tokenizer = load(str(model_dir), adapter_path=str(ad) if ad_arg else None)
+    model, tokenizer = load(str(model_dir))
     print(f"[load] 완료. eos_token_ids={sorted(tokenizer.eos_token_ids)}")
 
     prompt_ids = tokenizer.apply_chat_template(
@@ -859,6 +572,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"현재 기본 출력 : {mlx_root(DEFAULT_CKPT)}\n\n"
             "예:\n"
             "  python -m kava.serving.klava_mlx.convert convert-base --dry-run\n"
+            "  python -m kava.serving.klava_mlx.convert convert-full --base <convert-base 결과 폴더>\n"
         ),
         epilog=(
             "모든 서브커맨드에 --dry-run 이 있다. 변환본은 수 GB를 차지하므로\n"
@@ -909,42 +623,15 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--out", default=None, help="출력 경로 (기본: <ckpt>/mlx/klava-lm-bf16)")
     cf.set_defaults(func=cmd_convert_full)
 
-    # LoRA 검증
-    cl = _common(sub.add_parser(
-        "convert-lora",
-        help="PEFT LoRA 어댑터를 mlx-lm 포맷으로 변환",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=(
-            "PEFT 어댑터를 mlx-lm 어댑터로 옮긴다.\n"
-            "lora_A와 lora_B를 전치하고 scale은 lora_alpha/r로 지정한다.\n"
-            "     scale을 생략하면 MLX 기본값 20.0이 적용되어 결과가 달라진다."
-        ),
-    ))
-    cl.add_argument("--ckpt", default=str(DEFAULT_CKPT),
-                    help="PEFT 어댑터와 출력 경로를 파생시킬 체크포인트 디렉터리. "
-                         "기본값은 KLAVA_CKPT 또는 저장소 기본 체크포인트.")
-    cl.add_argument("--adapter", default=None, help="PEFT 어댑터 디렉터리 (기본: <ckpt>/adapter)")
-    cl.add_argument("--out", default=None, help="출력 경로 (기본: <ckpt>/mlx/lora-mlx)")
-    cl.add_argument("--lora-dtype", choices=["float32", "bfloat16", "float16"], default="float32",
-                    help="어댑터 텐서 dtype. 기본 float32 = 학습된 값 그대로(바이트 단위 보존). "
-                         "bfloat16 은 파일이 절반(243에서 122로 MB)이 되지만 값이 미세하게 바뀐다. "
-                         "측정 하네스이므로 기본은 보수적으로 float32 로 둔다.")
-    cl.set_defaults(func=cmd_convert_lora)
-
     # 전체 검증
     cv = _common(sub.add_parser(
         "verify",
         help="변환된 모델 스모크 테스트 (고정 한국어 프롬프트로 16토큰 greedy 생성)",
     ))
     cv.add_argument("--ckpt", default=str(DEFAULT_CKPT),
-                    help="모델과 어댑터 기본 경로를 파생시킬 체크포인트 디렉터리.")
+                    help="기본 모델 경로를 파생시킬 체크포인트 디렉터리.")
     cv.add_argument("--model", default=None,
-                    help="검증할 MLX 모델 디렉터리 (기본: <ckpt>/mlx/exaone4-1.2b-bf16 "
-                         "서버가 실제로 읽는 경로)")
-    cv.add_argument("--adapter", default=None,
-                    help="함께 얹을 mlx 어댑터 디렉터리 (기본: <ckpt>/mlx/lora-mlx)")
-    cv.add_argument("--no-adapter", action="store_true",
-                    help="어댑터 없이 베이스 LM 만 검증한다.")
+                    help="검증할 MLX 모델 디렉터리 (기본: <ckpt>/mlx/klava-lm-bf16)")
     cv.set_defaults(func=cmd_verify)
 
     return p

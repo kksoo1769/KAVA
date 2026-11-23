@@ -4,18 +4,16 @@ import queue
 import threading
 from collections.abc import Iterator
 from concurrent.futures import Future
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Callable
 
 
 import gc
 import torch
-from peft import PeftModel
 from transformers import StoppingCriteriaList
 
 
-from kava.data.tokenizer import load_klava_tokenizer, load_tokenizer, marker_token_ids
+from kava.data.tokenizer import load_klava_tokenizer, marker_token_ids
 from kava.device import resolve_device
 from kava.eval.vlm_generate import (
     LoopStoppingCriteria, generate_text, generation_budget, load_vlm_for_inference, split_thinking,
@@ -33,16 +31,18 @@ class Job:
     future: Future
 
 class SharedRuntime:
-    """EXAONE을 한 번만 로드하여 KLaVA(adapter on)와 Supervisor(adapter off)에 공유"""
+    """KLaVA-2를 한 번만 로드해 이미지 요청(/generate)과 텍스트 대화 요청(/chat)에 함께 쓴다."""
     def __init__(self, ckpt_dir, device=None):
         device = resolve_device(device)
-        # KLaVA 요청은 KLaVA 템플릿을 쓴다. 감독 대화는 KLaVA-1이면 원래 EXAONE-4.0 템플릿,
-        # KLaVA-2(전체 미세조정)이면 KLaVA 템플릿을 쓴다(이유는 klava_mlx/runtime.py 의 run_chat 참고)
-        self.tokenizer = load_tokenizer()
-        self.vlm_tokenizer = load_klava_tokenizer()
+        # 이미지 요청과 텍스트 대화 요청 모두 학습한 KLaVA 템플릿을 쓴다(이유는 klava_mlx/runtime.py 의 run_chat 참고)
+        self.tokenizer = load_klava_tokenizer()
         self.vlm, self.meta = load_vlm_for_inference(
             ckpt_dir, device=device, dtype=torch.bfloat16, verbose=False,
-            marker_ids=marker_token_ids(self.vlm_tokenizer))
+            marker_ids=marker_token_ids(self.tokenizer))
+        if self.meta.get("lm_mode") != "full":
+            raise ValueError(
+                f"KLaVA-2 체크포인트만 지원한다: {ckpt_dir} 의 meta.json lm_mode={self.meta.get('lm_mode')!r} "
+                "(KLaVA-2는 'full'). KLaVA-1(LoRA 어댑터) 경로는 더 이상 지원하지 않는다.")
         self.processor = build_siglip2_processor(
             self.meta["siglip_model_id"], int(self.meta["siglip_num_patches"]))
         self.device = device
@@ -72,7 +72,7 @@ class SharedRuntime:
             try:
                 if job.kind == "vlm": # KLaVA 요청인 경우
                     result = self.run_vlm(**job.payload)
-                elif job.kind == "chat": # Supervisor 요청인 경우
+                elif job.kind == "chat": # 텍스트 대화 요청인 경우
                     result = self.run_chat(**job.payload)
                 else:
                     raise ValueError(f"알 수 없는 job: {job.kind}")
@@ -123,7 +123,7 @@ class SharedRuntime:
         반환: {"response", "reasoning", "think_closed"} (chat과 같은 형식).
         """
         text, finished = generate_text(
-            self.vlm, self.vlm_tokenizer, img_path, prompt,
+            self.vlm, self.tokenizer, img_path, prompt,
             siglip_proc=self.processor,
             max_new_tokens=max_new_tokens, temperature=temperature,
             device=self.device, history=history, enable_thinking=enable_thinking,
@@ -138,13 +138,11 @@ class SharedRuntime:
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """배치 크기 1의 Supervisor 요청을 처리.
+        """배치 크기 1의 텍스트 대화 요청을 처리.
 
         torch 백엔드는 토큰 스트리밍을 지원하지 않아 on_token을 사용하지 않는다.
         """
-        # 어댑터가 없는 KLaVA-2는 학습한 KLaVA 템플릿, 어댑터를 끄는 KLaVA-1은 원래 템플릿을 쓴다
-        chat_tokenizer = self.vlm_tokenizer if self.meta.get("lm_mode") == "full" else self.tokenizer
-        encoded = chat_tokenizer.apply_chat_template(
+        encoded = self.tokenizer.apply_chat_template(
             messages, tools=tools, enable_thinking=enable_thinking,
             add_generation_prompt=True, return_tensors="pt", return_dict=True
         ).to(self.device)
@@ -152,20 +150,17 @@ class SharedRuntime:
         max_new_tokens = generation_budget(max_new_tokens, input_ids.shape[1])
         do_sample = temperature > 0
 
-        adapter_off = (self.lm.disable_adapter() if isinstance(self.lm, PeftModel) else nullcontext())
-        # 표지 행도 원래 값으로 되돌려 감독 대화가 원래 LM을 쓰게 한다(full 체크포인트는 그대로다)
-        with adapter_off, self.vlm.base_marker_rows():
-            out = self.lm.generate(
-                input_ids=input_ids,
-                attention_mask=attn_mask,
-                max_new_tokens=max_new_tokens,
-                do_sample=do_sample, temperature=temperature if do_sample else None,
-                top_p=.95 if do_sample else None,
-                eos_token_id=self.tokenizer.convert_tokens_to_ids("[|endofturn|]"),
-                pad_token_id=self.tokenizer.pad_token_id,
-                # 반복 고리에 빠지면 한도까지 가지 않고 멈춘다
-                stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria(input_ids.shape[1])]),
-            )
+        out = self.lm.generate(
+            input_ids=input_ids,
+            attention_mask=attn_mask,
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample, temperature=temperature if do_sample else None,
+            top_p=.95 if do_sample else None,
+            eos_token_id=self.tokenizer.convert_tokens_to_ids("[|endofturn|]"),
+            pad_token_id=self.tokenizer.pad_token_id,
+            # 반복 고리에 빠지면 한도까지 가지 않고 멈춘다
+            stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria(input_ids.shape[1])]),
+        )
         
         # 프롬프트를 제외한 새 토큰들만 slicing
         new_tokens = out[0, input_ids.shape[1]:]

@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
-from mlx.utils import tree_flatten, tree_unflatten
+from mlx.utils import tree_flatten
 
 from kava.ckpt import load_meta
 from kava.data.tokenizer import KLAVA_CHAT_TEMPLATE
@@ -35,7 +35,6 @@ __all__ = [
     "build_vlm_messages",
     "Connector",
     "KlavaExaone4",
-    "LoraController",
     "KlavaMLXVLM",
     "load_klava_mlx",
     "GenerationOutput",
@@ -212,77 +211,6 @@ def _klava_get_classes(config: dict):
     return mlx_get_classes(config)
 
 
-# LoRA 적용 전환
-class LoraController:
-    """한 모델에서 LoRA 어댑터의 적용 여부를 전환."""
-
-    def __init__(self, model: nn.Module, adapter_path: str | Path, cache_weights: bool = True):
-        self.model = model
-        self.adapter_path = Path(adapter_path)
-        self.cache_weights = cache_weights
-        self._weights: Optional[dict[str, mx.array]] = None
-        self.enabled = False
-
-        cfg_path = self.adapter_path / "adapter_config.json"
-        if not cfg_path.is_file():
-            raise FileNotFoundError(f"adapter_config.json 이 없다: {cfg_path}")
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        self.fine_tune_type = cfg.get("fine_tune_type", "lora")
-        if self.fine_tune_type != "lora":
-            raise ValueError(
-                f"fine_tune_type={self.fine_tune_type!r} 는 지원하지 않는다 "
-                "(mlx_convert.py convert-lora 는 'lora' 만 만든다)."
-            )
-        self.num_layers = int(cfg["num_layers"])
-        self.lora_parameters = dict(cfg["lora_parameters"])
-        self.config = cfg
-
-    @property
-    def weights_file(self) -> Path:
-        return self.adapter_path / "adapters.safetensors"
-
-    def enable(self) -> None:
-        if self.enabled:
-            return
-        from mlx_lm.tuner.utils import linear_to_lora_layers # noqa: PLC0415
-
-        linear_to_lora_layers(self.model, self.num_layers, self.lora_parameters)
-        if self._weights is None:
-            w = mx.load(str(self.weights_file))
-            if self.cache_weights:
-                self._weights = w
-        else:
-            w = self._weights
-        # 어댑터에 없는 베이스 가중치는 유지한다
-        self.model.load_weights(list(w.items()), strict=False)
-        self.model.eval()
-        mx.eval(self.model.parameters())
-        self.enabled = True
-
-    def disable(self) -> None:
-        if not self.enabled:
-            return
-        from mlx_lm.tuner.lora import LoRALinear # noqa: PLC0415
-
-        replacements = [
-            (path, module.linear)
-            for path, module in self.model.named_modules()
-            if isinstance(module, LoRALinear)
-        ]
-        if replacements:
-            self.model.update_modules(tree_unflatten(replacements))
-        self.model.eval()
-        self.enabled = False
-
-    def set(self, on: bool) -> None:
-        self.enable() if on else self.disable()
-
-    def n_lora_layers(self) -> int:
-        from mlx_lm.tuner.lora import LoRALinear # noqa: PLC0415
-
-        return sum(1 for _, m in self.model.named_modules() if isinstance(m, LoRALinear))
-
-
 # VLM 조립
 @dataclass
 class GenerationOutput:
@@ -308,7 +236,7 @@ class GenerationOutput:
 
 
 class KlavaMLXVLM:
-    """비전 타워 + 커넥터 + LM(+선택적 LoRA) 하나로 묶은 추론 객체."""
+    """비전 타워, 커넥터, 전체 미세조정한 언어 모델을 하나로 묶은 KLaVA-2 추론 객체."""
 
     def __init__(
         self,
@@ -318,9 +246,7 @@ class KlavaMLXVLM:
         tokenizer,
         meta: dict,
         vision_config: Siglip2VisionConfig,
-        lora: Optional[LoraController] = None,
         embed_dtype: mx.Dtype = mx.bfloat16,
-        markers: Optional[tuple[list[int], mx.array]] = None,
     ):
         self.vision = vision
         self.connector = connector
@@ -328,38 +254,10 @@ class KlavaMLXVLM:
         self.tokenizer = tokenizer
         self.meta = meta
         self.vision_config = vision_config
-        self.lora = lora
         self.embed_dtype = embed_dtype
         self.max_num_patches = int(meta["siglip_num_patches"])
-        # KLaVA 템플릿: 감독 대화(run_chat)는 lm_dir의 원래 템플릿을 그대로 쓴다
+        # KLaVA 템플릿: lm_dir 토크나이저에는 원래 EXAONE 템플릿이 들어 있어, 이미지와 텍스트 요청 모두 이 템플릿을 명시한다
         self.chat_template = KLAVA_CHAT_TEMPLATE.read_text(encoding="utf-8")
-        # 학습한 표지 행. 로드할 때 임베딩(tied lm_head)에 쓰고, 원래 행은 감독 대화용으로 보관한다
-        self.marker_ids: list[int] = []
-        self.markers_enabled = False
-        if markers is not None:
-            ids, rows = markers
-            weight = self.lm.model.embed_tokens.weight
-            index = mx.array(ids)
-            self._base_marker_rows = mx.take(weight, index, axis=0)
-            self._marker_rows = rows.astype(weight.dtype)
-            mx.eval(self._base_marker_rows, self._marker_rows)
-            self.marker_ids = list(ids)
-            self.set_markers(True)
-
-    # -- 표지 행 ---------------------------------------------------------------------
-    def set_markers(self, on: bool) -> None:
-        """임베딩의 표지 행을 학습한 값(on) 또는 원래 값(off)으로 바꾼다."""
-        if not self.marker_ids or on == self.markers_enabled:
-            return
-        embed = self.lm.model.embed_tokens
-        if "scales" in embed: # 양자화 임베딩은 행 단위로 쓸 수 없다
-            raise RuntimeError("양자화된 임베딩에는 표지 행을 쓸 수 없다(bf16 변환본만 지원한다).")
-        weight = embed.weight
-        weight[mx.array(self.marker_ids)] = self._marker_rows if on else self._base_marker_rows
-        embed.weight = weight
-        mx.eval(embed.weight)
-        self.markers_enabled = on
-
     # -- 이미지 -------------------------------------------------------------------
     def preprocess(self, image_path: str, resize_backend: str = "numpy_aa") -> dict:
         """VLM 입력에 맞게 이미지를 전처리."""
@@ -597,13 +495,11 @@ def _sync() -> None:
 def load_klava_mlx(
     lm_dir: str | Path,
     ckpt_dir: str | Path,
-    adapter_path: Optional[str | Path] = None,
-    enable_lora: bool = True,
     dtype: mx.Dtype = mx.bfloat16,
     hf_siglip_config: Optional[str | Path] = None,
     verbose: bool = False,
 ) -> KlavaMLXVLM:
-    """MLX 언어 모델과 비전 타워 및 커넥터를 로드."""
+    """KLaVA-2의 MLX 언어 모델과 비전 타워 및 커넥터를 로드."""
     from mlx_lm.utils import load_model, load_tokenizer # noqa: PLC0415
 
     lm_dir = Path(lm_dir)
@@ -627,14 +523,6 @@ def load_klava_mlx(
         )
     lm_hidden = int(lm_config["hidden_size"])
 
-    lora = None
-    if adapter_path is not None:
-        lora = LoraController(lm, adapter_path)
-        if enable_lora:
-            lora.enable()
-    elif enable_lora:
-        raise ValueError("enable_lora=True 인데 adapter_path 가 없다.")
-
     # 비전 모델과 커넥터 로드
     vision, rec = load_vision_tower(
         ckpt_dir / "vision_encoder.safetensors", config=vcfg, dtype=dtype, verbose=verbose
@@ -643,14 +531,12 @@ def load_klava_mlx(
         ckpt_dir / "projector.safetensors",
         vision_hidden=vcfg.hidden_size, lm_hidden=lm_hidden, dtype=dtype,
     )
-    markers = load_marker_rows(ckpt_dir / MARKER_EMBEDDINGS_FILE, lm_hidden)
     if verbose:
-        print(f"[klava_mlx] vision keys matched {len(rec.matched)}, "
-              f"lm_hidden={lm_hidden}, lora={'on' if (lora and lora.enabled) else 'off'}")
+        print(f"[klava_mlx] vision keys matched {len(rec.matched)}, lm_hidden={lm_hidden}")
 
     return KlavaMLXVLM(
         vision=vision, connector=connector, lm=lm, tokenizer=tokenizer, meta=meta,
-        vision_config=vcfg, lora=lora, embed_dtype=dtype, markers=markers,
+        vision_config=vcfg, embed_dtype=dtype,
     )
 
 

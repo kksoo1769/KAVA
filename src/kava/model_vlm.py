@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
 
 import torch
 import torch.nn as nn
@@ -139,16 +138,11 @@ class KLaVA(nn.Module):
 
     @torch.no_grad()
     def apply_marker_rows(self, token_ids: list[int], rows: torch.Tensor) -> None:
-        """표지 행을 LM 입력 임베딩(tied lm_head와 공유)에 직접 쓴다. full 학습의 시작값과 추론 로드에 쓴다.
-
-        처음 쓰기 전의 행을 보관해 base_marker_rows()가 adapter를 끈 감독 대화에서 되돌릴 수 있게 한다.
-        """
+        """표지 행을 LM 입력 임베딩(tied lm_head와 공유)에 직접 쓴다. full 학습의 시작값과 추론 로드에 쓴다."""
         weight = self.language_model.get_input_embeddings().weight
         if rows.shape != (len(token_ids), weight.shape[1]):
             raise ValueError(f"marker rows {tuple(rows.shape)} != ({len(token_ids)}, {weight.shape[1]})")
         index = torch.as_tensor(list(token_ids), device=weight.device)
-        if getattr(self, "_base_marker_rows", None) is None:
-            self._base_marker_rows = weight[index].clone()
         weight[index] = rows.to(device=weight.device, dtype=weight.dtype)
         self.marker_ids = list(token_ids)
 
@@ -171,24 +165,6 @@ class KLaVA(nn.Module):
             self.marker_embeds.copy_(rows.to(self.marker_embeds))
         else:
             self.apply_marker_rows(self.marker_ids, rows)
-
-    @contextmanager
-    def base_marker_rows(self):
-        """apply_marker_rows 이전의 행으로 잠시 되돌린다(adapter를 끈 감독 대화가 원래 LM을 쓰도록)."""
-        base = getattr(self, "_base_marker_rows", None)
-        if base is None:
-            yield
-            return
-        weight = self.language_model.get_input_embeddings().weight
-        index = torch.as_tensor(self.marker_ids, device=weight.device)
-        with torch.no_grad():
-            trained = weight[index].clone()
-            weight[index] = base
-        try:
-            yield
-        finally:
-            with torch.no_grad():
-                weight[index] = trained
 
     def set_trainable(
         self,
