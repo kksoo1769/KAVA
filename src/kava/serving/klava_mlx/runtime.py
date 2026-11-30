@@ -48,11 +48,11 @@ def check_klava2_checkpoint(ckpt_dir: str | os.PathLike) -> None:
         )
 
 # 서버가 기본으로 읽는 언어 모델 구성(KLAVA_MLX_QUANT 로 바꾼다).
-# 2026-11 실측(K-DTCBench 240, K-SEED 260, 텍스트 도구 50문항, greedy, think 켬): q8은 bf16과 정답 수 차이를
-# 확인하지 못했고(370 대 366, McNemar p=0.54), bf16 출력 토큰 일치율도 99.3%로 bf16 자신(99.6%)과 거의 같았다.
-# 디코딩은 약 1.8배 빠르고 프로세스 최대 메모리는 0.7GiB 적다. 대신 첫 토큰은 약 0.3초 늦다.
-# 4비트 계열은 일치율이 약 95%로 떨어지고 작은 숫자를 잘못 읽는 경우가 있어 넣지 않았다.
-DEFAULT_QUANT = "q8"
+# 2026-11-26 11개 구성 비교에서 mix45_g64 를 골랐다.
+# 4비트 구성 가운데 bf16 과의 KL 다이버전스(0.0225), Perplexity, 토큰 일치율(96.5%)이 모두 가장 좋았고,
+# 객관식 440문항 60.7%(q8 62.0%), 서술형 45.8%(q8 46.4%)로 정답률 차이도 작았다.
+# 파일은 q8 의 0.8배(1.02GiB)이고 디코딩은 약 1.1배 빠르다. 더 정확해야 하면 KLAVA_MLX_QUANT=q8 로 띄운다.
+DEFAULT_QUANT = "mix45_g64"
 
 def read_lm_format(model_dir: str | os.PathLike) -> str:
     """언어 모델 폴더의 config.json 으로 실제 가중치 형식을 읽는다. 예: "q8(그룹 64)", "bf16"."""
@@ -60,7 +60,10 @@ def read_lm_format(model_dir: str | os.PathLike) -> str:
     quant = cfg.get("quantization")
     if not quant:
         return "bf16"
-    return f"q{quant.get('bits')}(그룹 {quant.get('group_size')})"
+    # 층마다 비트가 다르면(mix45_g64) 층 이름별 설정이 함께 들어 있다
+    layer_bits = sorted({v["bits"] for v in quant.values() if isinstance(v, dict)} - {quant.get("bits")})
+    more = "".join(f", 일부 층 q{b}" for b in layer_bits)
+    return f"q{quant.get('bits')}{more}(그룹 {quant.get('group_size')})"
 
 
 # torch 판이 lm.generate(top_p=0.95) 로 쓰는 값. do_sample 일 때만 적용된다.
@@ -127,6 +130,13 @@ class MLXRuntimeConfig:
                 f"  {py} -m kava.serving.klava_mlx.convert convert-full --ckpt {self.ckpt_dir} "
                 "--base <EXAONE-4.0-1.2B 설정과 토크나이저가 있는 폴더>\n"
             )
+            if self.quant == "mix45_g64":
+                fix += (
+                    "  공개 가중치(https://huggingface.co/PangS00oo/EXAONE-KLaVA-2)의 mlx/klava-lm-mix45_g64 폴더를 "
+                    f"{self.model_dir} 에 받는다.\n"
+                    f"  직접 만들려면 {py} -m kava.serving.klava_mlx.quantize 의 calib-pool, calib-embeds, mix45 를 "
+                    "차례로 실행한다(학습 원천 데이터가 필요하다). q8 로 띄우려면 KLAVA_MLX_QUANT=q8\n"
+                )
             if self.quant == "q8":
                 fix += (
                     f"  {py} -m kava.serving.klava_mlx.convert convert-q8 --ckpt {self.ckpt_dir}\n"
@@ -368,7 +378,7 @@ class MLXSharedRuntime:
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 3장까지)를 함께 받는다.
+        """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 KAVA_MAX_IMAGES 장까지)를 함께 받는다.
 
         이미지 자리는 서버가 학습 로더와 같은 규칙으로 넣는다(kava.eval.vlm_prompt.build_chat_messages).
         """

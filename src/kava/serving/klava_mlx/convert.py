@@ -392,8 +392,10 @@ def cmd_convert_base(args) -> int:
 
 
 # convert-full
-# convert-full 과 convert-q8 이 만드는 언어 모델 폴더(<ckpt>/mlx/ 아래). 서버는 KLAVA_MLX_QUANT 값으로 고른다.
-LM_DIR_NAMES = {"bf16": "klava-lm-bf16", "q8": "klava-lm-q8"}
+# 언어 모델 폴더(<ckpt>/mlx/ 아래). 서버는 KLAVA_MLX_QUANT 값으로 고른다.
+# bf16 은 convert-full, q8 은 convert-q8 이 만든다. mix45_g64(민감한 층 120개는 5비트, 나머지는 4비트, 그룹 64)는
+# 이미지가 들어간 보정 자료가 필요해서 kava.serving.klava_mlx.quantize 로 만든다(공개 가중치에도 들어 있다).
+LM_DIR_NAMES = {"bf16": "klava-lm-bf16", "q8": "klava-lm-q8", "mix45_g64": "klava-lm-mix45_g64"}
 FULL_DIR_NAME = LM_DIR_NAMES["bf16"]
 
 
