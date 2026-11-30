@@ -47,8 +47,11 @@ ZOOM_WORK_DIR = REPO_ROOT / "runs" / "zoom"
 # 나머지는 같은 오류를 되풀이하거나 확대 없이 답했기 때문이다(학습 데이터에는 이 오류를 받는 예시가 없다)
 MAX_ZOOM_AREA = 1.0
 
-# 질문 하나에서 부를 수 있는 도구 수(도구 평가와 같다). 넘긴 호출은 실행하지 않고 오류 결과를 돌려준다
+# 질문 하나에서 부를 수 있는 도구 수. 넘긴 호출은 실행하지 않고 오류 결과를 돌려준다.
+# 학습 데이터에서 질문 하나당 호출이 4번 이하인 행이 99.9%다(마지막 SFT 패치 13,524행 가운데 5번 이상은 17행, 최대 6번).
+# 한도 오류를 받은 뒤의 답은 도구 정의 없이 만든다(graph.answer_without_tools)
 MAX_TOOL_CALLS = 4
+LIMIT_ERROR_KIND = "ToolCallLimit"
 
 # 학습 데이터의 계산 실패 결과와 같은 문구
 CALCULATE_FAILED = "계산할 수 없는 식입니다."
@@ -65,7 +68,7 @@ def error_output(kind: str, message: str) -> dict:
 def limit_output() -> dict:
     """호출 한도를 넘긴 호출에 돌려줄 결과."""
     return error_output(
-        "ToolCallLimit",
+        LIMIT_ERROR_KIND,
         f"이 질문에서는 도구를 {MAX_TOOL_CALLS}번까지 부를 수 있습니다. 지금까지 받은 결과로 답하세요.",
     )
 
@@ -178,3 +181,14 @@ def error_of(content: str) -> tuple[str, str] | None:
     if "error_kind" not in value["output"]:
         return None
     return value.get("name", ""), value["output"].get("message", "")
+
+
+def error_kind_of(content: str) -> str | None:
+    """도구 결과 문자열이 오류 결과면 오류 종류(error_kind, 예: "ToolCallLimit")를, 아니면 None을 돌려준다."""
+    try:
+        value = json.loads(content)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("output"), dict):
+        return None
+    return value["output"].get("error_kind")

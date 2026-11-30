@@ -18,7 +18,8 @@ from kava_api.chart import crop_chart
 from kava_api.prompts import GENERAL_SYSTEM, ROUTER_PROMPT, build_ocr_prompt
 from kava_api.question import messages_of_question
 from kava_api.tools import (
-    IMAGE_TOOLS, MAX_TOOL_CALLS, TEXT_TOOLS, broken_call_output, error_of, image_limit_output, limit_output,
+    IMAGE_TOOLS, LIMIT_ERROR_KIND, MAX_TOOL_CALLS, TEXT_TOOLS, broken_call_output, error_kind_of, error_of,
+    image_limit_output, limit_output,
     result_text, run_tool,
 )
 from kava_api.routing import (
@@ -150,6 +151,8 @@ def text(state: TurnGraphState, deps: AgentDependencies) -> dict:
     think 를 켠 첫 응답의 도구 판단은 도구가 필요한 문항 110/111, 필요 없는 문항 70/75 로 정확했다.
     """
     messages = state["messages"]
+    if went_over_call_limit(messages):
+        return {"messages": [answer_without_tools(deps, messages)]}
     if any(isinstance(msg, ToolMessage) for msg in messages_of_question(messages)):
         # 이미 도구 결과를 받았다: 학습 도구 행처럼 같은 형식으로 이어서 답한다
         return {"messages": [stream_model(deps, messages)]}
@@ -172,7 +175,35 @@ def image(state: TurnGraphState, deps: AgentDependencies) -> dict:
     if evidence is not None:
         messages = with_ocr_evidence(messages, evidence)
     messages = with_input_images(messages, answer_images(state))
+    if went_over_call_limit(messages):
+        return {"messages": [answer_without_tools(deps, messages)]}
     return {"messages": [stream_model(deps, messages, tools=IMAGE_TOOLS)]}
+
+
+# 도구 없이 다시 만든 마지막 답에도 도구 호출만 있고 답 글이 없을 때 화면에 보낼 안내
+CALL_LIMIT_FALLBACK = "도구를 너무 많이 불러 답을 마치지 못했습니다. 질문을 나누어 다시 물어봐 주세요."
+
+def went_over_call_limit(messages: list) -> bool:
+    """이번 질문에서 도구 호출 한도를 넘겨 부른 적이 있는지(한도 오류 결과를 받았는지)."""
+    for msg in messages_of_question(messages):
+        if isinstance(msg, ToolMessage) and error_kind_of(msg.content) == LIMIT_ERROR_KIND:
+            return True
+    return False
+
+def answer_without_tools(deps: AgentDependencies, messages: list) -> AIMessage:
+    """도구 호출 한도를 넘긴 뒤의 마지막 답. 도구 정의를 빼고 지금까지 받은 결과로 답하게 한다.
+
+    한도 오류를 받고도 모델이 계속 도구를 부르면 그래프 실행 단계 한도에 걸려 턴이 실패했다(2026-11-29).
+    도구 정의를 빼도 모델이 <tool_call> 을 쓸 수 있으므로, 그런 호출은 실행하지 않고 버려 여기서 턴을 끝낸다.
+    """
+    answer = stream_model(deps, messages, tools=[])
+    if not answer.tool_calls:
+        return answer
+    logger.warning("도구 없이 만든 마지막 답에도 도구 호출이 %d개 있어 버렸다", len(answer.tool_calls))
+    if answer.content.strip():
+        return AIMessage(content=answer.content)
+    emit(CALL_LIMIT_FALLBACK)
+    return AIMessage(content=CALL_LIMIT_FALLBACK)
 
 
 # 여러 장일 때 OCR 글자 앞에 붙이는 이미지 이름. 학습 데이터의 질문도 "첫 번째 이미지"처럼 부른다
