@@ -27,7 +27,7 @@ from kava_api.schemas import (
     SessionResponse,
     TurnRequest,
     TurnResponse,
-    to_active_image,
+    to_active_images,
 )
 
 
@@ -43,8 +43,8 @@ async def create_turn(session_id: SessionId, body: TurnRequest, service: Service
     view = await service.run_turn(
         session_id,
         body.question,
-        body.image.image_id if body.image is not None else None,
-        clear_image=body.clear_image,
+        body.image_ids,
+        clear_images=body.clear_images,
         request_id=body.request_id,
     )
     return TurnResponse(
@@ -52,7 +52,7 @@ async def create_turn(session_id: SessionId, body: TurnRequest, service: Service
         answer=view.answer,
         turn_count=view.turn_count,
         history_reset=view.history_reset,
-        active_image=to_active_image(view.img_id, view.img_kind),
+        active_images=to_active_images(view.images),
     )
 
 
@@ -70,8 +70,8 @@ async def stream_turn(session_id: SessionId, body: TurnRequest, service: Service
             async for item in service.stream_turn(
                 session_id,
                 body.question,
-                body.image.image_id if body.image is not None else None,
-                clear_image=body.clear_image,
+                body.image_ids,
+                clear_images=body.clear_images,
                 request_id=body.request_id,
             ):
                 # 서비스가 반환한 순서대로 이벤트를 전달한다
@@ -87,7 +87,7 @@ async def stream_turn(session_id: SessionId, body: TurnRequest, service: Service
                     answer=item.answer,
                     turn_count=item.turn_count,
                     history_reset=item.history_reset,
-                    active_image=to_active_image(item.img_id, item.img_kind),
+                    active_images=to_active_images(item.images),
                 ).model_dump())
         except KAVAError as exc:
             logger.warning("스트리밍 턴 실패 %s: %s(%s)", session_id, exc.code, exc.detail)
@@ -112,7 +112,7 @@ async def read_session(session_id: SessionId, service: ServiceDep) -> SessionRes
         session_id=view.session_id,
         turn_count=view.turn_count,
         messages=[MessageOut(role=message.role, content=message.content) for message in view.messages],
-        active_image=to_active_image(view.img_id, view.img_kind),
+        active_images=to_active_images(view.images),
         has_ocr_cache=view.has_ocr_cache,
     )
 

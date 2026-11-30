@@ -26,7 +26,11 @@ def to_chat_messages(messages) -> list[dict]:
         if isinstance(msg, SystemMessage):
             out.append({"role": "system", "content": msg.content})
         elif isinstance(msg, HumanMessage):
-            out.append({"role": "user", "content": msg.content})
+            prompt = {"role": "user", "content": msg.content}
+            if msg.additional_kwargs.get("images"):
+                # 서버가 이 메시지 맨 앞에 이미지 자리를 넣는다(첫 user 메시지에만 붙인다)
+                prompt["images"] = msg.additional_kwargs["images"]
+            out.append(prompt)
         elif isinstance(msg, AIMessage):
             prompt = {"role": "assistant", "content": msg.content or ""}
             reasoning = msg.additional_kwargs.get("reasoning")
@@ -42,7 +46,11 @@ def to_chat_messages(messages) -> list[dict]:
                     prompt["tool_calls"].append({"name": tool_call["name"], "arguments": arguments})
             out.append(prompt)
         elif isinstance(msg, ToolMessage):
-            out.append({"role": "tool", "content": str(msg.content)})
+            prompt = {"role": "tool", "content": str(msg.content)}
+            if msg.additional_kwargs.get("image"):
+                # zoom_in 확대본: 서버가 이 결과 맨 앞에 이미지 자리를 넣는다
+                prompt["image"] = msg.additional_kwargs["image"]
+            out.append(prompt)
         else:
             raise ValueError(f"유효하지 않는 메시지 타입: {type(msg)}")
     return out

@@ -12,23 +12,30 @@ from kava_api.store import ConversationStore
 
 
 @dataclass(frozen=True, slots=True)
+class ImageView:
+    """응답에 싣는 이미지 한 장. 서버 파일 경로는 담지 않는다."""
+    img_id: str
+    img_kind: ImgKind # 아직 분류하지 않았으면 ""
+
+@dataclass(frozen=True, slots=True)
 class TurnView:
     """한 턴의 요청에 대한 응답."""
     answer: str
     turn_count: int # 몇번째 턴인지
     history_reset: bool # 히스토리 리셋 여부
-    img_id: str | None
-    img_kind: ImgKind
+    images: list[ImageView] # 대화에 붙은 이미지(넣은 순서)
 
 @dataclass(frozen=True, slots=True)
 class ConversationView:
     """대화 조회 응답. 내부 값(OCR 원문, 서버 파일 경로)은 담지 않는다."""
     session_id: str
     messages: list[Message]
-    img_id: str | None
-    img_kind: ImgKind
-    has_ocr_cache: bool
+    images: list[ImageView]
+    has_ocr_cache: bool # 어느 이미지든 OCR 글자를 가지고 있는가
     turn_count: int
+
+def image_views(state: ConversationState) -> list[ImageView]:
+    return [ImageView(img_id=image.ref.id, img_kind=image.kind) for image in state.images]
 
 class TurnService:
     """저장소 ConversationStore와 그래프를 한 턴에서 연결."""
@@ -63,56 +70,57 @@ class TurnService:
         self,
         session_id: str,
         question: str,
-        img_id: str | None = None,
+        img_ids: list[str] | None = None,
         *,
-        clear_image: bool = False,
+        clear_images: bool = False,
         request_id: str | None = None,
     ) -> AsyncIterator[Progress | Delta | TurnView]:
-        """한 턴을 처리하면서 진행 상황과 답변 조각을 내고, 마지막에 결과를 낸다. 실패시 이전 상태로 되돌린다."""
+        """한 턴을 처리하면서 진행 상황과 답변 조각을 내고, 마지막에 결과를 낸다. 실패시 이전 상태로 되돌린다.
+
+        img_ids 는 이번 턴에 볼 이미지들이다(넣은 순서). 지금 붙은 이미지들과 다르면 새 대화로 시작한다.
+        """
         key = None if request_id is None else (session_id, request_id)
         if key is not None and key in self._replies:
             yield self._replies[key]
             return
 
         async with self._store.lease(session_id) as state:
-            selected = None if img_id is None else self._assets.resolve(img_id)
-            attaching_new_image = selected is not None and not state.is_same_image(selected)
+            selected = [self._assets.resolve(img_id) for img_id in img_ids or []]
+            attaching_new_images = bool(selected) and not state.is_same_images(selected)
 
-            if attaching_new_image:
-                img = selected
+            if attaching_new_images:
                 history_reset = True
-            elif clear_image:
-                img = None
+            elif clear_images:
+                selected = []
                 history_reset = True
-            elif selected is not None:
-                # 붙어 있던 것과 같은 이미지를 다시 지목한 경우. 그대로 이어 쓴다
-                img = selected
+            elif selected:
+                # 붙어 있던 것과 같은 이미지들을 다시 지목한 경우. 위에서 파일을 확인했으니 그대로 이어 쓴다
                 history_reset = False
             else:
-                # 이미지를 지목하지 않은 후속 턴. 붙어 있던 이미지를 이어 쓴다
-                img = self._verify_attached(state)
+                # 이미지를 지목하지 않은 후속 턴. 붙어 있던 이미지들이 아직 있는지 확인하고 이어 쓴다
+                self._verify_attached(state)
                 history_reset = False
 
             if history_reset:
-                state.reset_context(img=img)
+                state.reset_context(refs=selected)
 
             view = None
-            async for item in self._backend.stream_turn(state, question, img=img):
+            async for item in self._backend.stream_turn(state, question):
                 if isinstance(item, (Progress, Delta)):
                     yield item
                     continue
 
                 result: TurnResult = item
-                state.img_kind = result.img_kind
-                state.ocr_cache = result.ocr_cache
+                for image, found in zip(state.images, result.images, strict=True):
+                    image.kind = found.kind
+                    image.ocr_cache = found.ocr_cache
                 state.append_turn(question, result.answer, max_turns=self._max_turns)
 
                 view = TurnView(
                     answer=result.answer,
                     turn_count=state.turn_count,
                     history_reset=history_reset,
-                    img_id=state.img.id if state.img is not None else None,
-                    img_kind=state.img_kind,
+                    images=image_views(state),
                 )
                 yield view
 
@@ -127,9 +135,9 @@ class TurnService:
         self,
         session_id: str,
         question: str,
-        img_id: str | None = None,
+        img_ids: list[str] | None = None,
         *,
-        clear_image: bool = False,
+        clear_images: bool = False,
         request_id: str | None = None,
     ) -> TurnView:
         """스트리밍이 없는 한 턴의 결과만 반환.
@@ -137,7 +145,7 @@ class TurnService:
         stream_turn을 사용하되, 처리 중에 발생하는 Progress와 Delta를 무시하고 끝까지 처리 후 최종 TurnView만 확인해 반환한다."""
         view = None
         async for item in self.stream_turn(
-            session_id, question, img_id, clear_image=clear_image, request_id=request_id
+            session_id, question, img_ids, clear_images=clear_images, request_id=request_id
         ):
             if isinstance(item, TurnView):
                 view = item
@@ -151,9 +159,8 @@ class TurnService:
         return ConversationView(
             session_id=state.session_id,
             messages=list(state.messages),
-            img_id=state.img.id if state.img is not None else None,
-            img_kind=state.img_kind,
-            has_ocr_cache=state.ocr_cache is not None, # 원문이 아니라 있고 없음만 알린다
+            images=image_views(state),
+            has_ocr_cache=any(image.ocr_cache is not None for image in state.images), # 원문이 아니라 있고 없음만 알린다
             turn_count=state.turn_count,
         )
 
@@ -161,11 +168,9 @@ class TurnService:
         """대화를 삭제하고, 삭제 여부를 반환."""
         return await self._store.delete(session_id)
 
-    def _verify_attached(self, state: ConversationState) -> ImageRef | None:
-        """이어 쓰는 이미지가 아직 디스크에 있는지 확인."""
-        if state.img is None:
-            return None
-        return self._assets.resolve(state.img.id)
+    def _verify_attached(self, state: ConversationState) -> list[ImageRef]:
+        """이어 쓰는 이미지들이 아직 디스크에 있는지 확인(없으면 AssetNotFound)."""
+        return [self._assets.resolve(image.ref.id) for image in state.images]
 
     def _remember(self, key: tuple[str, str], view: TurnView) -> None:
         """같은 request_id 재요청에 돌려줄 응답을 최근 것만 남겨 기억."""

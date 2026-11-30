@@ -25,35 +25,39 @@ class OcrCache:
     text: str
 
 @dataclass(slots=True)
+class AttachedImage:
+    """대화에 붙은 입력 이미지 한 장과, 그 이미지에서 이미 알아낸 값(종류, OCR 글자)."""
+    ref: ImageRef
+    kind: ImgKind = ""
+    ocr_cache: OcrCache | None = None
+
+@dataclass(slots=True)
 class ConversationState:
     """한 세션에서 정상적으로 완료된 대화 상태."""
     session_id: str
     messages: list[Message] = field(default_factory=list)
-    img: ImageRef | None = None
-    img_kind: ImgKind = ""
-    ocr_cache: OcrCache | None = None
+    images: list[AttachedImage] = field(default_factory=list) # 사용자가 넣은 순서
 
     @property
     def turn_count(self) -> int:
         """지금 history에 남아 있는 완결된 턴의 수. assistant의 발화 개수와 같음."""
         return sum(message.role == "assistant" for message in self.messages)
 
-    def is_same_image(self, img: ImageRef | None) -> bool:
-        """현재 대화에 연결된 이미지와 같은지 확인."""
-        return img is not None and self.img is not None and img.id == self.img.id
+    @property
+    def image_refs(self) -> list[ImageRef]:
+        return [image.ref for image in self.images]
 
-    def reset_context(self, *, img: ImageRef | None) -> None:
-        """단일 이미지를 지원하므로, 이미지가 바뀌면 대화와 이미지 관련 값을 모두 초기화한다."""
+    def is_same_images(self, refs: list[ImageRef]) -> bool:
+        """현재 대화에 붙은 이미지들과 같은 이미지를 같은 순서로 지목했는지 확인."""
+        return bool(refs) and [ref.id for ref in refs] == [image.ref.id for image in self.images]
+
+    def reset_context(self, *, refs: list[ImageRef]) -> None:
+        """이미지 묶음이 바뀌면 대화와 이미지에서 알아낸 값을 모두 초기화한다.
+
+        입력 이미지는 대화의 첫 질문에 붙는다(학습 형식). 그래서 이미지를 바꾸면 새 대화로 시작한다.
+        """
         self.messages.clear() # 리스트 초기화
-        self.img = img # 새 이미지로 초기화
-        self.img_kind = ""
-        self.ocr_cache = None
-
-    def derived_for(self, img: ImageRef | None) -> tuple[ImgKind, OcrCache | None]:
-        """같은 이미지에 저장된 분류 결과와 OCR 내용을 반환."""
-        if not self.is_same_image(img):
-            return "", None
-        return self.img_kind, self.ocr_cache
+        self.images = [AttachedImage(ref=ref) for ref in refs]
 
     def append_turn(self, question: str, answer: str, *, max_turns: int) -> None:
         """<user, assistant> 완결된 한 턴을 기록하고, 오래된 턴은 쌍 단위로 버림."""

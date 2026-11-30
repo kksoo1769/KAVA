@@ -26,7 +26,7 @@ DEFAULT_CORS_ORIGINS = (
 
 
 class KLaVAPort(Protocol):
-    """그래프가 KLaVA에 원하는 것을 담고, 실패 시 KLaVAError을 낸다."""
+    """그래프가 KLaVA에 원하는 것(라우터의 이미지 종류 분류, 준비 상태 확인)을 담고, 실패 시 KLaVAError을 낸다."""
     def generate(
         self,
         img_path: str,
@@ -36,18 +36,6 @@ class KLaVAPort(Protocol):
         max_new_tokens: int = 8192,
         enable_thinking: bool = True,
     ) -> str: ...
-
-    def stream_generate(
-        self,
-        img_path: str,
-        prompt: str,
-        history: list[dict] | None = None,
-        temperature: float = 0.,
-        max_new_tokens: int = 8192,
-        enable_thinking: bool = True,
-    ) -> Iterator[str | klava_adapter.StreamResult]:
-        """증분 텍스트를 전달한 뒤 generate와 같은 최종 결과를 반환."""
-        ...
 
     def is_ready(self) -> bool:
         """추론 서버가 요청을 받을 준비가 됐는지 확인한다(에이전트 /readyz가 쓴다)."""
