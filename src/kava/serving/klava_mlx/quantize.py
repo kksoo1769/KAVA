@@ -324,6 +324,8 @@ def cmd_mix45(args) -> int:
 
     model, config = quantize_model(model, config, group_size=GROUP_SIZE, bits=LOW_BITS, quant_predicate=predicate)
     restore_embedding(model)
+    # mlx-lm 의 save 는 저장하면서 모델의 가중치를 비우므로, 평균 비트는 저장하기 전에 잰다
+    bits_per_weight = compute_bits_per_weight(model)
     save(str(out), str(source), model, tokenizer, config)
     for name in TOKENIZER_FILES:
         if (source / name).exists():
@@ -332,7 +334,7 @@ def cmd_mix45(args) -> int:
 
     calib_info = json.loads((calib / "chunks_info.json").read_text(encoding="utf-8"))
     size = sum(p.stat().st_size for p in out.glob("*.safetensors"))
-    info = {"name": "mix45_g64", "bits_per_weight": round(compute_bits_per_weight(model), 3),
+    info = {"name": "mix45_g64", "bits_per_weight": round(bits_per_weight, 3),
             "target_bpw": round(target, 3), "five_bit_layers": sum(s > threshold for s in sens.values()),
             "layers": len(sens), **{k: calib_info[k] for k in ("chunks", "chunk_len", "images_used", "visual_share")},
             "gib": round(size / 2**30, 3), "seconds": round(time.time() - started, 1)}
