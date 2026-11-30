@@ -107,10 +107,28 @@ button { color: inherit; }
 .image-panel-meta { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 3px 2px; }
 .image-panel-meta > div { display: grid; min-width: 0; gap: 3px; }
 .image-panel-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.image-panel-meta span { color: var(--muted); font-size: 9px; }
-.image-panel-meta button { flex: 0 0 auto; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 10px; font-weight: 700; }
+.image-panel-meta span { color: var(--muted); font-size: 11px; }
+.image-panel-meta button { flex: 0 0 auto; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 11px; font-weight: 700; }
 .image-panel.muted { border-style: dashed; opacity: .72; }
 .image-panel.muted .image-panel-frame > img { filter: grayscale(1); }
+/*
+ * 이미지는 넣은 순서대로 한 줄에 놓는다. 한 장이면 예전처럼 크게 보여 주고, 여러 장이면
+ * 같은 높이의 칸으로 나눠 순서 번호와 빼기 버튼을 얹는다.
+ */
+.image-panel-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.image-panel-list.count-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.image-panel-list.count-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.image-card { display: grid; min-width: 0; align-content: start; gap: 6px; }
+.image-panel-list:not(.count-1) .image-panel-frame { height: 112px; min-height: 0; }
+.image-panel-list:not(.count-1) .image-panel-frame > img { height: 100%; max-height: none; }
+.image-panel-list:not(.count-1) .image-preview-fallback { min-height: 0; padding: 0 6px; text-align: center; }
+.image-order { position: absolute; z-index: 2; top: 6px; left: 6px; display: grid; width: 18px; height: 18px; place-items: center; border-radius: 999px; background: rgba(29,37,35,.72); color: white; font-size: 10px; font-weight: 800; }
+.image-remove { position: absolute; z-index: 2; top: 5px; right: 5px; display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 999px; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(25,42,36,.18); color: var(--ink); cursor: pointer; font-size: 14px; line-height: 1; }
+.image-remove:hover { background: white; color: var(--danger); }
+.image-remove:disabled, .image-panel-meta button:disabled { cursor: not-allowed; opacity: .4; }
+.image-card-meta { display: grid; min-width: 0; gap: 2px; padding: 0 3px; }
+.image-card-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.image-card-meta span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 
 .messages { display: flex; flex: 1; justify-content: center; min-height: 0; padding: 30px 24px 220px; }
 .empty-state { align-self: center; width: min(650px, 100%); padding-bottom: 6vh; text-align: center; }
@@ -149,7 +167,10 @@ button { color: inherit; }
  * 들여쓰기와 줄바꿈이 화면에 그대로 노출된다.
  */
 .message-body > p { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.75; }
-.inline-image-chip { display: inline-flex; margin: 0 0 8px; padding: 5px 9px; border-radius: 7px; background: var(--accent-soft); color: #315f50; font-size: 11px; }
+.inline-image-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.inline-image-chip { display: inline-flex; min-width: 0; max-width: 100%; padding: 5px 9px; border-radius: 7px; background: var(--accent-soft); color: #315f50; font-size: 11px; white-space: pre; }
+/* 칩이 flex라 말줄임은 안쪽 이름 요소에 건다. 전체 이름은 칩의 title로 볼 수 있다. */
+.inline-image-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thinking { display: flex; gap: 4px; padding-top: 8px; }
 .thinking i { width: 5px; height: 5px; border-radius: 999px; background: #82918b; animation: pulse 1.15s infinite ease-in-out; }
 .thinking i:nth-child(2) { animation-delay: .15s; }
@@ -247,6 +268,9 @@ button { color: inherit; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 
 .attachment-warning { margin-bottom: 8px; padding: 0 4px; color: #84645e; font-size: 10px; }
+.attachment-notice:empty { margin-bottom: 0; }
+.new-chat:disabled, .session-row button:disabled { cursor: not-allowed; opacity: .5; }
+.navigation-locked { margin: 0 8px 8px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .error-banner { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 9px 11px; border: 1px solid #edd1ce; border-radius: 10px; background: #fff8f7; color: var(--danger); font-size: 11px; }
 .error-banner span { display: grid; width: 17px; height: 17px; place-items: center; border-radius: 999px; background: #f3d8d5; font-weight: 800; }
 
