@@ -28,13 +28,9 @@ dependencies = [
     # KAVA 에이전트(services/agent, kava_api)
     "langgraph==1.2.7",
     "langchain-core==1.4.8",
-    "langchain-google-genai==4.2.6",
-    "langchain-openai",
     "python-dotenv==1.2.2",
     "requests==2.34.2",
-    "simpleeval==1.0.7",
     "typing-extensions==4.16.0",
-    "tavily-python>=0.7.26",
     "python-multipart>=0.0.32",
     # KLaVA MLX 추론 mlx 백엔드
     "mlx==0.32.0; sys_platform == 'darwin'",
