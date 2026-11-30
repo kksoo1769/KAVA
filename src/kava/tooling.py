@@ -318,8 +318,12 @@ def input_image_id(index):
     return "image" if index == 1 else f"image_{index}"
 
 
-def zoom_box(context, bbox, image=1):
-    """zoom_in 인자 검증: 실행 기록 전에 끝나므로 잘못된 bbox는 영수증 없이 즉시 거절된다."""
+def zoom_box(context, bbox, image=1, max_area=MAX_ZOOM_AREA):
+    """zoom_in 인자 검증: 실행 기록 전에 끝나므로 잘못된 bbox는 영수증 없이 즉시 거절된다.
+
+    max_area 는 허용하는 최대 넓이(원본 대비 비율)다. 학습 데이터 합성은 기본값을 쓰고,
+    서빙(services/agent)은 1.0 을 넘겨 넓이 제한을 끈다.
+    """
     from PIL import Image
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or any(
             type(v) not in (int, float) or not math.isfinite(v) for v in bbox):
@@ -329,8 +333,8 @@ def zoom_box(context, bbox, image=1):
         raise ValueError("bbox must be ordered and inside [0,1]")
     if x2 - x1 < MIN_ZOOM_SIDE or y2 - y1 < MIN_ZOOM_SIDE:
         raise ValueError("bbox is too small to zoom")
-    if (x2 - x1) * (y2 - y1) > MAX_ZOOM_AREA:
-        raise ValueError(f"bbox covers more than {MAX_ZOOM_AREA:.0%} of the image; zoom into the needed part only")
+    if (x2 - x1) * (y2 - y1) > max_area:
+        raise ValueError(f"bbox covers more than {max_area:.0%} of the image; zoom into the needed part only")
     source, sha = context.image(input_image_id(image))
     with Image.open(source) as opened:
         width, height = opened.size
@@ -340,11 +344,11 @@ def zoom_box(context, bbox, image=1):
     return source, sha, box
 
 
-def zoom_in(context, bbox, image=1):
+def zoom_in(context, bbox, image=1, max_area=MAX_ZOOM_AREA):
     """입력 이미지(기본 첫 번째)의 bbox 영역 확대본. 배율은 비전 인코더의 NaFlex 패치 예산이 정하므로
-    원본 픽셀 그대로 저장하고, 픽셀 예산을 넘으면 비율을 유지해 줄인다."""
+    원본 픽셀 그대로 저장하고, 픽셀 예산을 넘으면 비율을 유지해 줄인다. max_area 는 zoom_box 와 같다."""
     from PIL import Image
-    source, sha, box = zoom_box(context, bbox, image)
+    source, sha, box = zoom_box(context, bbox, image, max_area)
     identity = hashlib.sha256(_encode([sha, list(bbox), "zoom_in"]).encode()).hexdigest()  # sha identifies the image
     folder = Path(context.work) / 'crops'
     folder.mkdir(parents=True, exist_ok=True)

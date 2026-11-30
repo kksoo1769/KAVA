@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 
 from kava.data.tokenizer import TOOL_DECLARE, VISION_END, VISION_START
@@ -71,8 +72,24 @@ def build_vlm_messages(prompt: str, history: list[dict] | None = None, num_image
     return messages
 
 
-# 한 대화에 넣을 수 있는 이미지 수(입력 이미지와 확대본 합계). 학습 로더(kava.data.vlm.MAX_IMAGES_PER_ROW)와 같다.
-MAX_IMAGES = 3
+# 한 대화에 넣을 수 있는 이미지 수(입력 이미지와 확대본 합계)의 기본값.
+# 학습 로더(kava.data.vlm.MAX_IMAGES_PER_ROW)는 3장까지만 학습했지만, 추론에서는 확대를 더 할 수 있게 5장까지 받는다(2026-11-26)
+DEFAULT_MAX_IMAGES = 5
+
+
+def max_images_from_env() -> int:
+    """KAVA_MAX_IMAGES 환경 변수로 이미지 수 한도를 읽는다(없으면 기본값).
+
+    추론 서버(요청 거절)와 에이전트(zoom_in 설명, 확대 횟수 검사)가 같은 변수를 각자 읽는다.
+    두 서버 모두 저장소 루트의 .env 를 읽으므로, 값은 .env 한 곳에 적는다.
+    """
+    value = int(os.environ.get("KAVA_MAX_IMAGES") or DEFAULT_MAX_IMAGES)
+    if value < 1:
+        raise ValueError(f"KAVA_MAX_IMAGES={value} 는 1 이상이어야 한다.")
+    return value
+
+
+MAX_IMAGES = max_images_from_env()
 
 
 def has_markers(value) -> bool:
