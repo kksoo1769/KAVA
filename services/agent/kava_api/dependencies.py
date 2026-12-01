@@ -13,6 +13,9 @@ logger = logging.getLogger(__name__)
 # 업로드 이미지 기본 보관 위치. runs/는 이미 생성물 디렉터리이고 .gitignore에 올려 두었다.
 DEFAULT_ASSET_DIR = ocr_adapter.REPO_ROOT / "runs" / "uploads"
 
+# 대화 세션 기본 저장 위치. 서버를 다시 시작해도 대화가 남도록 파일 DB(SQLite)를 쓴다.
+DEFAULT_SESSION_DB_URL = f"sqlite:///{ocr_adapter.REPO_ROOT / 'runs' / 'sessions.sqlite3'}"
+
 # 그래프 한 턴에서 허용할 최대 단계 수
 DEFAULT_RECURSION_LIMIT = 25
 
@@ -68,6 +71,7 @@ class AgentSettings:
     max_turns: int = 10
     recursion_limit: int = DEFAULT_RECURSION_LIMIT
     asset_dir: str = str(DEFAULT_ASSET_DIR)
+    session_db_url: str = DEFAULT_SESSION_DB_URL
     cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
     def __post_init__(self) -> None:
@@ -87,6 +91,7 @@ class AgentSettings:
             max_turns=int(os.environ.get("KAVA_MAX_TURNS", "10")),
             recursion_limit=int(os.environ.get("KAVA_RECURSION_LIMIT", str(DEFAULT_RECURSION_LIMIT))),
             asset_dir=os.environ.get("KAVA_ASSET_DIR", str(DEFAULT_ASSET_DIR)),
+            session_db_url=os.environ.get("KAVA_SESSION_DB_URL", DEFAULT_SESSION_DB_URL),
             cors_origins=split_csv(os.environ.get("KAVA_CORS_ORIGINS", ",".join(DEFAULT_CORS_ORIGINS))),
         )
 

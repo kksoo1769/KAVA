@@ -151,9 +151,11 @@ class ChatKLaVA(BaseChatModel):
 
     # over-ride
     def _stream(self, messages, stop=None, run_manager=None, **kwargs):
-        """추론 내용과 도구 호출을 제외한 응답 청크를 차례로 반환.
+        """생각 글 청크와 답 청크를 차례로 반환. 도구 호출 태그는 답 청크에서 뺀다.
 
-        마지막 청크에는 일반 응답과 동일한 내용과 도구 호출 정보를 담는다.
+        생각 글 청크는 content 가 비어 있고 additional_kwargs["reasoning_delta"]에 글을 담는다.
+        이 청크는 화면에 보여 주기 위한 것이라 최종 메시지에 합치지 않는다(graph.stream_model 참고).
+        마지막 청크에는 일반 응답과 동일한 내용과 도구 호출 정보, 그리고 전체 생각 글(reasoning)을 담는다.
         """
         payload = self.build_payload(messages, tools=kwargs.get("tools"), stream=True,
                                      stop_without_tool_call=kwargs.get("stop_without_tool_call", False))
@@ -164,7 +166,10 @@ class ChatKLaVA(BaseChatModel):
             response.raise_for_status()
             for event, body in iter_sse_events(response):
                 if event == "delta":
-                    visible = guard.feed(body.get("text", ""))
+                    thought, visible = guard.split(body.get("text", ""))
+                    if thought:
+                        yield ChatGenerationChunk(message=AIMessageChunk(
+                            content="", additional_kwargs={"reasoning_delta": thought}))
                     if visible:
                         chunk = ChatGenerationChunk(message=AIMessageChunk(content=visible))
                         if run_manager:

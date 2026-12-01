@@ -24,10 +24,12 @@ logger = logging.getLogger(__name__)
 def build_default_service(settings: AgentSettings) -> TurnService:
     """기본 의존성으로 TurnService를 생성."""
     deps = build_default_dependencies(settings)
+    # 업로드 이미지와 zoom_in 확대본을 같은 저장소에 두어 웹이 같은 주소(/v1/assets/{id})로 본다
+    assets = LocalAssetStore(Path(settings.asset_dir))
     return TurnService(
-        store=ConversationStore(),
-        backend=GraphBackend(deps, recursion_limit=settings.recursion_limit),
-        assets=LocalAssetStore(Path(settings.asset_dir)),
+        store=ConversationStore(settings.session_db_url),
+        backend=GraphBackend(deps, recursion_limit=settings.recursion_limit, assets=assets),
+        assets=assets,
         max_turns=settings.max_turns,
         inference_ready=deps.klava.is_ready,
     )
@@ -46,7 +48,11 @@ def create_app(
         try:
             app.state.service = factory(resolved)
             app.state.ready = True
-            logger.info("에이전트 서비스를 조립했습니다. 자산 디렉터리: %s", resolved.asset_dir)
+            logger.info(
+                "에이전트 서비스를 조립했습니다. 자산 디렉터리: %s, 세션 DB: %s",
+                resolved.asset_dir,
+                resolved.session_db_url,
+            )
         except Exception:
             # 조립 실패는 준비 상태로 알리고 프로세스는 유지한다
             logger.exception("에이전트 서비스 조립에 실패했습니다.")

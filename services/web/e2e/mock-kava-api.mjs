@@ -127,6 +127,85 @@ const MARKDOWN_BLOCK = `### 온디바이스 모델 비교
 
 > 위 수치는 문서용 예시 값이다.`;
 
+/**
+ * 생각 과정(trace)을 흉내내는 분기. 질문에 이 글자가 들어 있으면 생각 글(reasoning) 조각, 도구
+ * 호출의 시작과 끝(tool_start, tool_end), 도구 사이에 끼는 임시 답변 델타를 실제 서버 순서대로
+ * 흘리고, done과 세션 조회에 확정된 trace를 싣는다. 첫 도구는 이미지 확대(zoom_in)라 확대본
+ * image_id를 주고, 둘째 도구는 웹 검색 실패(ok: false)에 아주 긴 검색어를 담아 좁은 화면 넘침도 본다.
+ */
+const TRACE_TRIGGER = "도구를 써서";
+/**
+ * 이 글자도 함께 있으면 스트림을 정해진 자리에서 멈추고 POST /__e2e/release가 올 때까지 기다린다.
+ * 멈추는 자리는 순서대로 ① 첫 도구의 tool_start 뒤(tool_end 전), ② done 바로 앞이다. 오류 분기에서는
+ * ① 대신 error 이벤트 바로 앞에서 한 번만 멈춘다. 멈춘 동안 테스트가 화면의 중간 상태를 확인한다.
+ */
+const HOLD_TRIGGER = "결과를 기다려";
+/** 이 글자도 함께 있으면 첫 도구를 시작한 뒤 error 이벤트로 턴을 끝낸다. 생각 과정까지 함께 되돌리는지 본다. */
+const TRACE_ERROR_TRIGGER = "도구 오류";
+/**
+ * 실시간 스트림에서 tool_end를 일부러 빼먹는 도구. 화면에는 done이 올 때까지 "실행 중"으로 남고,
+ * done의 trace로만 "실패"가 된다. 화면이 done의 trace로 통째로 바꾸는지 이것으로 가린다.
+ */
+const LIVE_MISSING_TOOL_END = "call_2";
+/** 도구를 부르기 전에 모델이 먼저 내보낸 답변 글. done의 answer에는 없으므로 done이 오면 화면에서 사라져야 한다. */
+const PRE_TOOL_ANSWER = "확대해서 확인해 볼게요.\n\n";
+const LONG_QUERY =
+  "2026년 온디바이스 한국어 비전 언어 모델 벤치마크와 양자화 방식별 메모리 사용량 비교 https://example.com/benchmarks/on-device/korean-vision-language-models/quantization/memory-usage-comparison-2026";
+
+/** 멈춰 있는 스트림들. POST /__e2e/release가 앞에서부터 하나씩 푼다. */
+const heldStreams = [];
+
+/** 풀어 줄 때까지 기다린다. 테스트가 풀지 않아도 8초 뒤에는 스스로 풀린다. */
+function waitForRelease() {
+  return new Promise((resolve) => {
+    const release = () => {
+      clearTimeout(timer);
+      const index = heldStreams.indexOf(release);
+      if (index >= 0) heldStreams.splice(index, 1);
+      resolve();
+    };
+    const timer = setTimeout(release, 8000);
+    heldStreams.push(release);
+  });
+}
+
+/** 질문이 멈춤을 원하면 풀릴 때까지, 아니면 잠깐만 기다린다. */
+function pause(payload, ms) {
+  return payload.question.includes(HOLD_TRIGGER) ? waitForRelease() : sleep(ms);
+}
+
+/** 실제 TraceStepOut처럼 모든 칸을 채운 단계 하나. */
+function traceStep(fields) {
+  return { type: "reasoning", text: "", call_id: "", name: "", args: {}, result: "", ok: true, image_id: null, ...fields };
+}
+
+/** 확정된 trace. 실제 서버처럼 생각 글은 앞뒤 공백을 다듬은 값이고, 도구 결과는 들여쓴 JSON 글이다. */
+function traceFor(zoomImageId) {
+  return [
+    traceStep({ text: "질문의 숫자가 작아서 확대해서 볼 필요가 있다.\n먼저 오른쪽 위를 확대한다." }),
+    traceStep({
+      type: "tool",
+      call_id: "call_1",
+      name: "zoom_in",
+      // 실제 zoom_in 인자와 결과 모양이다. image는 몇 번째 입력 이미지인지(1부터)이고, 장 수가 아니라는 걸
+      // 화면이 풀어 보이는지 확인하려고 1이 아닌 2를 쓴다. bbox는 이미지 전체를 0~1000으로 본 좌표다.
+      args: { bbox: [520, 40, 980, 420], image: 2 },
+      result: JSON.stringify({ bbox: [520, 40, 980, 420], image: 2, width: 460, height: 380 }, null, 2),
+      image_id: zoomImageId,
+    }),
+    traceStep({ text: "확대본에서 42가 보인다. 출처를 검색해 한 번 더 확인한다." }),
+    traceStep({
+      type: "tool",
+      call_id: "call_2",
+      name: "web_search",
+      args: { query: LONG_QUERY },
+      result: JSON.stringify({ error: "web_search를 쓸 수 없습니다: 검색 키(TAVILY_API_KEY)가 설정되지 않았습니다." }, null, 2),
+      ok: false,
+    }),
+    traceStep({ text: "검색은 실패했지만 확대본만으로 답할 수 있다." }),
+  ];
+}
+
 /** TurnRequest가 받는 필드. 실제 스키마가 extra="forbid"라 이 밖의 필드는 모두 422다. */
 const TURN_FIELDS = new Set(["request_id", "question", "images", "clear_images"]);
 
@@ -179,13 +258,23 @@ function planTurn(sessionId, payload) {
     ? `이미지 문맥에서 답변했습니다: ${payload.question} (이미지 ${state.active_images.length}장)`
     : `로컬 모델 답변: ${payload.question}`;
   const answer = payload.question.includes(MARKDOWN_TRIGGER) ? `${headline}\n\n${MARKDOWN_BLOCK}` : headline;
-  state.messages.push({ role: "user", content: payload.question }, { role: "assistant", content: answer });
+  let trace = [];
+  if (payload.question.includes(TRACE_TRIGGER)) {
+    // 실제 서버처럼 확대본을 자산 저장소에 올려 id를 붙인다. 그래서 GET /v1/assets/{id}로 볼 수 있다.
+    assetSequence += 1;
+    const zoomImageId = `zoom-${assetSequence}`;
+    assets.add(zoomImageId);
+    trace = traceFor(zoomImageId);
+  }
+  // 실제 MessageOut처럼 user 발화와 생각 과정이 없는 답의 trace는 빈 목록이다.
+  state.messages.push({ role: "user", content: payload.question, trace: [] }, { role: "assistant", content: answer, trace });
   const result = {
     session_id: sessionId,
     answer,
     turn_count: state.messages.length / 2,
     history_reset: historyReset,
     active_images: state.active_images,
+    trace,
   };
   return { state, result };
 }
@@ -194,6 +283,48 @@ function planTurn(sessionId, payload) {
 function commitTurn(sessionId, payload, plan) {
   sessions.set(sessionId, plan.state);
   requests.set(`${sessionId}:${payload.request_id}`, plan.result);
+}
+
+/**
+ * 확정된 trace를 실시간 이벤트로 흘려보낸다. 끝까지 보냈으면 true, 중간에 error로 끝냈으면 false다.
+ * 일부러 done의 trace와 다르게 보낸다. LIVE_MISSING_TOOL_END 도구는 tool_end가 빠져 있다.
+ * 생각 글은 실제 모델처럼 줄바꿈으로 시작하고 두 조각으로 나눠 보낸다. 화면이 조각을 한 블록으로
+ * 이어 붙이고 앞 공백을 다듬는지, 도구 결과 뒤의 생각 글을 새 블록으로 여는지가 여기서 드러난다.
+ */
+async function streamTrace(response, trace, payload, encode) {
+  for (const step of trace) {
+    if (step.type === "reasoning") {
+      const text = `\n${step.text}`;
+      const cut = Math.ceil(text.length / 2);
+      for (const piece of [text.slice(0, cut), text.slice(cut)]) {
+        response.write(encode("reasoning", { text: piece }));
+        await sleep(60);
+      }
+      continue;
+    }
+    if (step.call_id === "call_1") {
+      response.write(encode("delta", { text: PRE_TOOL_ANSWER }));
+      await sleep(40);
+    }
+    response.write(encode("progress", { label: "도구를 사용하는 중" }));
+    response.write(encode("tool_start", { call_id: step.call_id, name: step.name, args: step.args }));
+    if (payload.question.includes(TRACE_ERROR_TRIGGER)) {
+      await pause(payload, 120);
+      response.end(encode("error", { code: "upstream_failure", detail: "모델 응답이 중간에 끊겼습니다." }));
+      return false;
+    }
+    if (step.call_id === LIVE_MISSING_TOOL_END) {
+      await sleep(60);
+      continue;
+    }
+    await (step.call_id === "call_1" ? pause(payload, 150) : sleep(150));
+    response.write(
+      encode("tool_end", { call_id: step.call_id, name: step.name, ok: step.ok, result: step.result, image_id: step.image_id }),
+    );
+    await sleep(60);
+  }
+  response.write(encode("progress", { label: "답변을 작성하는 중" }));
+  return true;
 }
 
 /** 계산한 턴을 progress, delta, done 프레임으로 흘려보낸다. 대화 반영은 done 직전에 한다. */
@@ -207,6 +338,11 @@ async function streamPlannedTurn(response, sessionId, payload) {
   for (const label of ["이미지 종류를 확인하는 중", "답변을 작성하는 중"]) {
     response.write(encode("progress", { label }));
     await sleep(90);
+  }
+
+  if (plan.result.trace.length) {
+    // error로 끝났으면 대화에 반영하지 않는다. 실제 서버도 실패한 턴은 저장하지 않는다.
+    if (!(await streamTrace(response, plan.result.trace, payload, encode))) return;
   }
 
   // 이어서 답변을 토큰 델타처럼 조각내 흘려보낸다. 백엔드가 아직 delta를 보내지 않으므로
@@ -231,6 +367,7 @@ async function streamPlannedTurn(response, sessionId, payload) {
   }
 
   if (payload.question.includes(SLOW_TURN_TRIGGER)) await sleep(1500);
+  if (plan.result.trace.length && payload.question.includes(HOLD_TRIGGER)) await waitForRelease();
   // done을 내기 직전에 대화에 반영한다. 본문은 JSON 경로와 같은 것을 그대로 쓴다. rough 모드에서는
   // 프레임을 닫는 빈 줄을 빼고 그대로 연결을 끊어, 마지막 프레임이 버퍼에 갇히는 상황을 재현한다.
   commitTurn(sessionId, payload, plan);
@@ -244,6 +381,19 @@ const server = createServer(async (request, response) => {
   if (url.pathname === "/readyz") return json(response, 200, { status: "ready" });
   if (request.method === "GET" && url.pathname === "/__e2e/uploads") return json(response, 200, uploads);
   if (request.method === "GET" && url.pathname === "/__e2e/busy") return json(response, 200, [...busy]);
+  // 서버가 대화를 잃어버린 상황(저장 기능을 쓰기 전에 나눈 대화)을 만든다. 이후 GET은 404다.
+  const forgetMatch = url.pathname.match(/^\/__e2e\/forget-session\/([^/]+)$/);
+  if (request.method === "POST" && forgetMatch) {
+    const forgotten = sessions.delete(decodeURIComponent(forgetMatch[1]));
+    return json(response, 200, { forgotten });
+  }
+  if (request.method === "POST" && url.pathname === "/__e2e/release") {
+    // 멈춘 스트림이 없으면 409다. 테스트가 멈춤을 확인하기 전에 풀려고 하면 바로 드러난다.
+    const release = heldStreams.shift();
+    if (!release) return json(response, 409, { code: "nothing_held", detail: "멈춰 있는 스트림이 없습니다." });
+    release();
+    return json(response, 200, { released: true });
+  }
   if (request.method === "POST" && url.pathname === "/v1/assets") {
     const raw = (await body(request)).toString("latin1");
     const name = /filename="([^"]*)"/.exec(raw)?.[1] ?? "";

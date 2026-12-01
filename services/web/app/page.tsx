@@ -4,6 +4,15 @@ import { ChangeEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, us
 import { flushSync } from "react-dom";
 
 import Markdown from "./components/Markdown";
+import TraceSection, {
+  applyTraceEvent,
+  hasVisibleTrace,
+  normalizeTrace,
+  toArgs,
+  toImageId,
+  type TraceEvent,
+  type TraceStep,
+} from "./components/TraceSection";
 
 type Role = "user" | "assistant";
 
@@ -15,12 +24,22 @@ type ChatMessage = {
   imageNames?: string[];
   /** 지금 델타를 받아 자라고 있는 어시스턴트 메시지 표식. done이 오면 false로 내린다. */
   streaming?: boolean;
+  /**
+   * 이 답을 만든 생각 과정(생각 글과 도구 사용). 스트리밍 중에는 이벤트로 받아 쌓은 임시 목록이고,
+   * done이 오면 서버가 확정한 trace로 통째로 바뀐다. 사용자 메시지와 생각 과정이 없는 답은 비어 있다.
+   */
+  trace?: TraceStep[];
 };
 
 type SessionSummary = {
   id: string;
   title: string;
   updatedAt: number;
+  /**
+   * 이 대화에서 턴을 한 번이라도 끝까지 받았는지. 서버에 기록이 있어야 하는 대화인지 가리는 데 쓴다.
+   * 이 칸이 생기기 전에 저장된 목록에는 없으므로, 그때는 제목이 바뀌었는지로 대신 판단한다(isUsedSession).
+   */
+  used?: boolean;
 };
 
 /**
@@ -44,7 +63,8 @@ type ServerImage = { image_id: string; kind: string | null };
 type SessionResponse = {
   session_id: string;
   turn_count: number;
-  messages: Array<{ role: Role; content: string }>;
+  /** trace는 assistant 발화의 생각 과정이다. 모양을 믿지 않고 normalizeTrace로 다듬어 쓴다. */
+  messages: Array<{ role: Role; content: string; trace?: unknown }>;
   active_images: ServerImage[];
   has_ocr_cache: boolean;
 };
@@ -55,6 +75,8 @@ type TurnResponse = {
   turn_count: number;
   history_reset: boolean;
   active_images: ServerImage[];
+  /** 이번 답의 확정된 생각 과정. answer처럼 스트리밍 중에 쌓은 임시 목록을 통째로 대신한다. */
+  trace?: unknown;
 };
 
 type ProblemDetail = {
@@ -120,7 +142,43 @@ function imageName(image: AttachedImage, index: number) {
 }
 
 function newSession(): SessionSummary {
-  return { id: makeId("session"), title: "새 대화", updatedAt: Date.now() };
+  return { id: makeId("session"), title: "새 대화", updatedAt: Date.now(), used: false };
+}
+
+/**
+ * 서버에 기록이 남아 있어야 하는 대화인지. 턴을 끝까지 받은 적이 없는 새 대화는 서버가 404로
+ * 답하는 것이 정상이다. used 칸이 없는 예전 목록은 첫 턴이 끝나야 제목이 바뀌므로 제목으로 판단한다.
+ */
+function isUsedSession(session: SessionSummary | undefined) {
+  if (!session) return false;
+  return session.used ?? session.title !== "새 대화";
+}
+
+/**
+ * 이미지 미리보기 한 장. 보통은 previewUrl을 그대로 쓰지만, 그게 blob: 주소이고 이미 서버에 올린
+ * 이미지(imageId 있음)라면 불러오지 못했을 때 서버의 같은 이미지로 바꿔 다시 불러온다.
+ * blob: 주소는 이 화면이 해제하면(개발 중 Fast Refresh가 정리 effect를 돌리는 경우 등) 더는 열리지
+ * 않는데, 상태에는 그 주소가 그대로 남아 패널을 다시 열 때 미리보기가 깨지기 때문이다.
+ * 아직 올리지 않은 이미지나 서버 주소까지 실패하면 예전처럼 숨기고 옆의 안내 문구를 보인다.
+ * 부르는 쪽은 key에 previewUrl과 imageId를 함께 넣는다. 주소가 바뀌거나, 실패한 뒤 업로드가 끝나
+ * imageId가 생기면 새로 그려 blob: 주소부터 다시 시도하고 서버 주소로 넘어갈 수 있게 한다.
+ */
+function PreviewImage({ image, alt }: { image: AttachedImage; alt: string }) {
+  const [fromServerAsset, setFromServerAsset] = useState(false);
+  const canFallBack = image.previewUrl.startsWith("blob:") && Boolean(image.imageId);
+  const src = fromServerAsset && image.imageId ? assetUrl(image.imageId) : image.previewUrl;
+  return (
+    // 로컬 object URL과 동적인 Agent 주소는 Next Image 최적화 경로를 거치지 않는다.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt}
+      onError={(event) => {
+        if (!fromServerAsset && canFallBack) setFromServerAsset(true);
+        else event.currentTarget.hidden = true;
+      }}
+    />
+  );
 }
 
 function titleFrom(question: string) {
@@ -210,9 +268,17 @@ function parseFrame(frame: string): SseFrame | null {
   }
 }
 
+/** streamTurn이 이벤트마다 부르는 함수들. 누적과 화면 갱신은 모두 호출부가 한다. */
+type StreamHandlers = {
+  onProgress: (label: string) => void;
+  onDelta: (text: string) => void;
+  /** 생각 글 조각(reasoning)과 도구 호출의 시작과 끝(tool_start, tool_end). */
+  onTrace: (event: TraceEvent) => void;
+};
+
 /**
- * 한 턴을 스트리밍으로 처리한다. 진행 단계는 onProgress로, 토큰 조각은 onDelta로 알리고
- * 최종 답변을 반환한다. 누적은 호출부가 한다. 여기서 문자열을 모아 두지 않는 덕분에
+ * 한 턴을 스트리밍으로 처리한다. 진행 단계는 onProgress로, 토큰 조각은 onDelta로, 생각 글과
+ * 도구 사용은 onTrace로 알리고 최종 답변을 반환한다. 누적은 호출부가 한다. 여기서 문자열을 모아 두지 않는 덕분에
  * 화면 갱신 방식(어느 메시지에 붙일지, 얼마나 자주 그릴지)을 호출부가 정할 수 있다.
  *
  * EventSource는 GET만 되고 본문을 못 보내므로 fetch로 직접 읽는다. chunk 경계는 SSE 프레임
@@ -231,8 +297,7 @@ async function streamTurn(
     images?: Array<{ image_id: string }>;
     clear_images?: boolean;
   },
-  onProgress: (label: string) => void,
-  onDelta: (text: string) => void,
+  handlers: StreamHandlers,
 ): Promise<TurnResponse> {
   const controller = new AbortController();
   // 타임아웃은 스트림을 다 읽을 때까지 걸어 둔다. abort는 읽는 중에도 reader.read()를 깨운다.
@@ -259,9 +324,27 @@ async function streamTurn(
     const consume = (frame: string): TurnResponse | null => {
       const parsed = parseFrame(frame);
       if (!parsed) return null;
-      if (parsed.event === "progress") onProgress(String(parsed.data.label ?? ""));
-      else if (parsed.event === "delta") onDelta(String(parsed.data.text ?? ""));
-      else if (parsed.event === "done") return parsed.data as unknown as TurnResponse;
+      const data = parsed.data;
+      if (parsed.event === "progress") handlers.onProgress(String(data.label ?? ""));
+      else if (parsed.event === "delta") handlers.onDelta(String(data.text ?? ""));
+      else if (parsed.event === "reasoning") handlers.onTrace({ type: "reasoning", text: String(data.text ?? "") });
+      else if (parsed.event === "tool_start") {
+        handlers.onTrace({
+          type: "tool_start",
+          call_id: String(data.call_id ?? ""),
+          name: String(data.name ?? ""),
+          args: toArgs(data.args),
+        });
+      } else if (parsed.event === "tool_end") {
+        handlers.onTrace({
+          type: "tool_end",
+          call_id: String(data.call_id ?? ""),
+          name: String(data.name ?? ""),
+          ok: data.ok !== false,
+          result: String(data.result ?? ""),
+          image_id: toImageId(data.image_id),
+        });
+      } else if (parsed.event === "done") return parsed.data as unknown as TurnResponse;
       else if (parsed.event === "error") {
         // 상태 코드는 이미 200으로 나갔으므로 오류가 이벤트로 온다. 여기서 예외로
         // 바꿔 던져 기존 오류 처리 흐름(배너 표시, 질문 되돌리기)을 그대로 태운다.
@@ -326,6 +409,8 @@ export default function Home() {
   // 첫 세션 조회가 끝난(성공이든 404든 오류든) 대화 id. 열린 대화와 같아야 보낼 수 있다.
   // 조회 전에 보내면 그 조회 결과를 낡은 것으로 버리게 되어 이전 대화 기록이 화면에서 사라진다.
   const [loadedSessionId, setLoadedSessionId] = useState("");
+  // 서버가 404로 답했는데 턴을 끝낸 적이 있는 대화의 id. 빈 화면 대신 기록이 없다는 안내를 띄운다.
+  const [missingSessionId, setMissingSessionId] = useState("");
   const [progress, setProgress] = useState(""); // 지금 진행 중인 단계 문구. 빈 문자열이면 표시하지 않는다
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [backendState, setBackendState] = useState<"checking" | "ready" | "offline">("checking");
@@ -388,6 +473,11 @@ export default function Home() {
     activeSessionRef.current = sessionId;
     setActiveSessionId(sessionId);
     setMessages([]);
+    // 새로 연 대화는 아직 조회 전이다. 이전에 이 대화를 조회해 둔 값이 남아 있으면 조회가 끝나기 전에
+    // 보내기가 켜지고, 보낸 뒤 도착한 조회 결과가 낡은 것으로 버려져 이전 기록이 화면에서 사라진다.
+    // 기록 없음 안내도 같은 이유로 비운다. 둘 다 이번 조회가 끝나면 다시 정해진다.
+    setLoadedSessionId("");
+    setMissingSessionId("");
     setError("");
     setActiveImages([]);
     resetImageDraft();
@@ -475,12 +565,21 @@ export default function Home() {
         if (cancelled) return;
         setLoadedSessionId(activeSessionId);
         if (sendingRef.current || turnEpochRef.current !== epoch) return;
+        // 대화 목록은 이 effect의 의존성이 아니므로 ref의 최신 값으로 본다.
+        const summary = sessionsRef.current.find((item) => item.id === activeSessionId);
+        setMissingSessionId(session === null && isUsedSession(summary) ? activeSessionId : "");
         // 서버 사본에는 이미지 칩 이름이 없다. 같은 자리의 같은 발화면 화면에 있던 칩을 이어 붙인다.
         setMessages((prev) =>
           (session?.messages ?? []).map((message, index) => {
             const shown = prev[index];
             const same = shown && shown.role === message.role && shown.content === message.content;
-            return { ...message, id: makeId("message"), imageNames: same ? shown.imageNames : undefined };
+            return {
+              id: makeId("message"),
+              role: message.role,
+              content: message.content,
+              imageNames: same ? shown.imageNames : undefined,
+              trace: normalizeTrace(message.trace),
+            };
           }),
         );
         const restored = session?.active_images ?? [];
@@ -489,6 +588,8 @@ export default function Home() {
       .catch((reason: Error) => {
         if (cancelled) return;
         setLoadedSessionId(activeSessionId);
+        // 조회가 실패했으면 서버에 기록이 있는지 모른다. 기록이 없다고 단정하는 안내는 내린다.
+        setMissingSessionId("");
         if (!sendingRef.current && turnEpochRef.current === epoch) setError(friendlyError(reason));
       })
     return () => {
@@ -684,21 +785,39 @@ export default function Home() {
           ...(imagesToSend ? { images: imageIds.map((imageId) => ({ image_id: imageId })) } : {}),
           ...(clearing ? { clear_images: true } : {}),
         },
-        setProgress,
-        (text) => {
-          // 누적은 여기서 한다. id로 placeholder를 찾아 이어붙인다.
-          setMessages((prev) =>
-            prev.map((message) =>
-              message.id === placeholder.id
-                ? { ...message, content: message.content + text }
-                : message,
-            ),
-          );
+        {
+          onProgress: setProgress,
+          onDelta: (text) => {
+            // 누적은 여기서 한다. id로 placeholder를 찾아 이어붙인다.
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === placeholder.id
+                  ? { ...message, content: message.content + text }
+                  : message,
+              ),
+            );
+          },
+          onTrace: (event) => {
+            // 생각 과정도 같은 placeholder에 쌓는다. 블록을 나누고 도구 결과를 맞추는 규칙은 applyTraceEvent에 있다.
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === placeholder.id
+                  ? { ...message, trace: applyTraceEvent(message.trace ?? [], event) }
+                  : message,
+              ),
+            );
+          },
         },
       );
-      // done의 answer가 최종 진실이다. 누적한 델타를 신뢰하지 않고 통째로 교체하므로
-      // 델타가 유실됐거나 툴 호출 태그가 섞여 나왔어도 턴이 끝나는 순간 교정된다.
-      const assistant: ChatMessage = { ...placeholder, content: result.answer, streaming: false };
+      // done의 answer와 trace가 최종 진실이다. 누적한 델타와 생각 과정을 신뢰하지 않고 통째로
+      // 교체하므로, 델타가 유실됐거나 툴 호출 태그가 섞여 나왔거나 tool_end를 놓쳐 "실행 중"으로
+      // 남은 도구가 있어도 턴이 끝나는 순간 교정된다.
+      const assistant: ChatMessage = {
+        ...placeholder,
+        content: result.answer,
+        trace: normalizeTrace(result.trace),
+        streaming: false,
+      };
       setMessages((prev) =>
         result.history_reset
           ? [optimisticUser, assistant]
@@ -707,6 +826,8 @@ export default function Home() {
       // 서버가 돌려준 목록이 진실이다. 방금 보낸 파일과 원래 붙어 있던 이미지는 이름과
       // 미리보기를 이어 쓰고, 어느 목록에도 남지 않은 object URL은 정리 effect가 해제한다.
       setActiveImages(fromServer(result.active_images ?? [], [...sentImages, ...previousActiveImages]));
+      // 이 턴으로 서버에 대화가 생겼다. 기록 없음 안내가 남아 있으면 내린다.
+      setMissingSessionId("");
       resetImageDraft();
       // 패널은 답을 가리지 않게 접는다. 이미지는 오른쪽 위 탭에서 언제든 다시 펼칠 수 있다.
       setImagePanelOpen(false);
@@ -720,6 +841,7 @@ export default function Home() {
                   ...session,
                   title: session.title === "새 대화" ? titleFrom(trimmed) : session.title,
                   updatedAt: now,
+                  used: true,
                 }
               : session,
           )
@@ -744,8 +866,9 @@ export default function Home() {
     }
   }
 
-  async function removeSession(sessionId: string, title: string) {
-    if (sendingRef.current || deletingRef.current) return;
+  /** 대화를 지운다. 목록에서 실제로 뺐으면 true, 막혔거나 서버가 거절해 남겼으면 false다. */
+  async function removeSession(sessionId: string, title: string): Promise<boolean> {
+    if (sendingRef.current || deletingRef.current) return false;
     deletingRef.current = true;
     setDeleting(true);
     try {
@@ -755,7 +878,7 @@ export default function Home() {
       // 사라지면 서버에 남은 대화를 다시 찾을 길이 없다.
       if (reason instanceof ServerError) {
         setError(`"${title}" 대화를 지우지 못했습니다. ${friendlyError(reason)}`);
-        return;
+        return false;
       }
       // 서버에 닿지 못한 경우(연결 끊김, 시간 초과)는 지운다. 온디바이스 백엔드가 꺼져 있어도
       // 대화 목록 정리는 할 수 있어야 한다.
@@ -770,21 +893,33 @@ export default function Home() {
       return rest.length ? rest : [newSession()];
     });
     if (sessionId === activeSessionRef.current) openSession(next[0].id);
+    return true;
+  }
+
+  /** 기록 없음 안내의 버튼. 지우고 나면 누른 버튼이 사라지므로 초점을 입력창으로 옮긴다. */
+  async function removeMissingSession() {
+    if (await removeSession(activeSessionId, activeSession?.title ?? "새 대화")) composerRef.current?.focus();
   }
 
   const statusLabel = backendState === "ready" ? "KAVA 준비됨" : backendState === "checking" ? "연결 확인 중" : "백엔드 연결 안 됨";
 
   /**
-   * 첫 델타가 도착하기 전까지만 pending 버블을 세운다. 델타가 들어와 텍스트가 자라기
-   * 시작하면 그 버블 자체가 진행 상황을 보여 주므로, 둘을 같이 띄우면 KAVA가 두 번
-   * 답하는 것처럼 보인다. 진행 단계 문구(progress)도 pending 버블 안에만 둔다. 답변
-   * 본문이 이미 흐르고 있는데 "답변을 작성하는 중"을 덧붙이는 것은 정보가 아니라 소음이다.
+   * 답변 글이나 생각 과정 중 하나라도 도착하기 전까지만 pending 버블을 세운다. 그 뒤로는 자라는
+   * 답변 버블 자체가 진행 상황을 보여 주므로, 둘을 같이 띄우면 KAVA가 두 번 답하는 것처럼 보인다.
+   * 진행 단계 문구(progress)는 pending 버블에 두다가, 생각 과정이 보이기 시작하면 그 머리글로
+   * 옮긴다. 생각 과정 없이 답변 본문만 흐를 때는 "답변을 작성하는 중"을 덧붙이지 않는다.
+   * 본문이 이미 흐르고 있는데 그 문구를 붙이는 것은 정보가 아니라 소음이다.
    */
-  const isBlankPlaceholder = (message: ChatMessage) => Boolean(message.streaming) && !message.content;
-  const showPending = sending && !messages.some((message) => message.streaming && message.content.length > 0);
+  const hasOutput = (message: ChatMessage) => message.content.length > 0 || hasVisibleTrace(message.trace);
+  const isBlankPlaceholder = (message: ChatMessage) => Boolean(message.streaming) && !hasOutput(message);
+  const showPending = sending && !messages.some((message) => message.streaming && hasOutput(message));
   const panelOpen = imagePanelOpen && dockImages.length > 0;
   const tabLabel = dockImages.length > 1 ? `이미지 ${dockImages.length}장` : "이미지";
   const historyLoaded = loadedSessionId === activeSessionId;
+  // 이 대화의 조회가 끝났고 백엔드가 지금 연결돼 있을 때만 기록 없음 안내를 띄운다. 조회 중이거나
+  // 연결이 끊긴 동안에는 서버에 기록이 있는지 알 수 없으므로, 낡은 판단을 보여 주지 않는다.
+  const showMissingSession =
+    historyLoaded && backendState === "ready" && missingSessionId === activeSessionId && messages.length === 0;
   const sendBlockedReason = deleting
     ? "대화를 지우는 동안에는 보낼 수 없습니다."
     : !historyLoaded && backendState === "ready"
@@ -896,13 +1031,10 @@ export default function Home() {
               onClick={() => setImagePanelOpen(!panelOpen)}
             >
               <span className="image-tab-thumb" aria-hidden="true">
-                {/* 로컬 object URL과 동적인 Agent 주소는 Next Image 최적화 경로를 거치지 않는다. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  key={`tab-${dockImages[0].previewUrl}`}
-                  src={dockImages[0].previewUrl}
+                <PreviewImage
+                  key={`tab-${dockImages[0].previewUrl}-${dockImages[0].imageId ?? ""}`}
+                  image={dockImages[0]}
                   alt=""
-                  onError={(event) => { event.currentTarget.hidden = true; }}
                 />
                 <span>▧</span>
               </span>
@@ -916,12 +1048,10 @@ export default function Home() {
                   {dockImages.map((image, index) => (
                     <li className="image-card" key={image.key}>
                       <div className="image-panel-frame">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          key={image.previewUrl}
-                          src={image.previewUrl}
+                        <PreviewImage
+                          key={`${image.previewUrl}-${image.imageId ?? ""}`}
+                          image={image}
                           alt={`${imageName(image, index)} 미리보기`}
-                          onError={(event) => { event.currentTarget.hidden = true; }}
                         />
                         <div className="image-preview-fallback"><span aria-hidden="true">▧</span>미리보기를 불러올 수 없습니다</div>
                         {imageCount > 1 && <span className="image-order" aria-hidden="true">{index + 1}</span>}
@@ -965,7 +1095,25 @@ export default function Home() {
         )}
 
         <div className="messages" aria-live="polite" ref={messagesRef}>
-          {messages.length === 0 ? (
+          {showMissingSession ? (
+            // 목록에는 있는데 서버에 기록이 없는 대화. 빈 첫 화면을 보이면 대화가 말없이 사라진 것처럼
+            // 보이므로 이유를 알리고 목록에서 지울 수 있게 한다. 새로 질문하면 이 대화로 새로 시작한다.
+            <div className="missing-session">
+              <div className="missing-session-mark" aria-hidden="true">!</div>
+              <h1>대화 기록이 없습니다</h1>
+              <p>
+                이 대화 기록을 서버에서 찾을 수 없습니다. 서버가 저장 기능을 쓰기 전에 나눈 대화일 수 있습니다.
+              </p>
+              <p className="missing-session-hint">아래에서 새로 질문하면 이 대화에서 처음부터 다시 시작합니다.</p>
+              <button
+                type="button"
+                onClick={() => void removeMissingSession()}
+                disabled={sending || deleting}
+              >
+                목록에서 지우기
+              </button>
+            </div>
+          ) : messages.length === 0 ? (
             <section className="empty-state">
               <div className="hero-mark" aria-hidden="true">K</div>
               <p className="eyebrow">PRIVATE · LOCAL · KOREAN</p>
@@ -996,6 +1144,14 @@ export default function Home() {
                           ))}
                         </div>
                       ) : null}
+                      {message.role === "assistant" && (
+                        <TraceSection
+                          steps={message.trace}
+                          live={Boolean(message.streaming)}
+                          progress={message.streaming ? progress : ""}
+                          imageUrl={assetUrl}
+                        />
+                      )}
                       {message.role === "assistant" ? (
                         // 스트리밍 중에도 그대로 마크다운으로 렌더한다. 닫히지 않은 코드펜스나
                         // 미완성 표 같은 부분 마크다운이 들어와도 remark가 그 시점의 최선으로

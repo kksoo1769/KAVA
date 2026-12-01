@@ -18,7 +18,7 @@ from kava_api.chart import crop_chart
 from kava_api.prompts import GENERAL_SYSTEM, ROUTER_PROMPT, build_ocr_prompt
 from kava_api.question import messages_of_question
 from kava_api.tools import (
-    IMAGE_TOOLS, LIMIT_ERROR_KIND, MAX_TOOL_CALLS, TEXT_TOOLS, broken_call_output, error_kind_of, error_of,
+    IMAGE_TOOLS, LIMIT_ERROR_KIND, MAX_TOOL_CALLS, TEXT_TOOLS, broken_call_output, display_result, error_kind_of, error_of,
     image_limit_output, limit_output,
     result_text, run_tool,
 )
@@ -83,12 +83,26 @@ def build_agent_graph(deps: AgentDependencies):
 
     return builder.compile()
 
-def emit(text: str) -> None:
-    """화면에 표시할 답변 조각만 스트림으로 전달."""
-    if not text:
+def send_event(event: dict) -> None:
+    """화면에 보낼 이벤트 하나를 스트림으로 전달. graph_backend 가 event["type"]을 보고 나눈다.
+
+    테스트처럼 노드 함수를 그래프 밖에서 직접 부르면 보낼 곳이 없으므로 그냥 넘어간다.
+    """
+    try:
+        writer = get_stream_writer()
+    except RuntimeError:
         return
-    writer = get_stream_writer()
-    writer({"text": text})
+    writer(event)
+
+def emit(text: str) -> None:
+    """화면에 표시할 답변 조각을 스트림으로 전달."""
+    if text:
+        send_event({"type": "answer", "text": text})
+
+def emit_reasoning(text: str) -> None:
+    """화면의 생각 과정에 표시할 생각 글 조각을 스트림으로 전달."""
+    if text:
+        send_event({"type": "reasoning", "text": text})
 
 def router(state: TurnGraphState, deps: AgentDependencies) -> dict:
     """입력 이미지마다 종류를 분류해 실행 경로를 선택.
@@ -159,7 +173,10 @@ def text(state: TurnGraphState, deps: AgentDependencies) -> dict:
         return {"messages": [stream_model(deps, messages)]}
     first = stream_model(deps, messages, show=False, stop_without_tool_call=True)
     if first.tool_calls or first.content == THINK_OVERFLOW_MESSAGE:
-        emit(first.content)  # 도구 호출 앞의 짧은 안내 글이나 생각이 넘친 안내를 화면에 보낸다
+        # 이 응답을 쓰기로 정해졌으니, 숨겨 두었던 생각 글을 한 번에 보내고
+        # 도구 호출 앞의 짧은 안내 글이나 생각이 넘친 안내를 화면에 보낸다
+        emit_reasoning(first.additional_kwargs.get("reasoning", ""))
+        emit(first.content)
         return {"messages": [first]}
     general = [SystemMessage(content=GENERAL_SYSTEM)] + messages
     return {"messages": [stream_model(deps, general, tools=[])]}
@@ -202,7 +219,8 @@ def answer_without_tools(deps: AgentDependencies, messages: list) -> AIMessage:
         return answer
     logger.warning("도구 없이 만든 마지막 답에도 도구 호출이 %d개 있어 버렸다", len(answer.tool_calls))
     if answer.content.strip():
-        return AIMessage(content=answer.content)
+        # 생각 과정에 남기도록 생각 글은 그대로 둔다
+        return AIMessage(content=answer.content, additional_kwargs={"reasoning": answer.additional_kwargs.get("reasoning", "")})
     emit(CALL_LIMIT_FALLBACK)
     return AIMessage(content=CALL_LIMIT_FALLBACK)
 
@@ -279,6 +297,13 @@ def stream_model(deps: AgentDependencies, messages: list, tools: list | None = N
     merged = None
 
     for chunk in deps.text_model.stream(messages, **kwargs):
+        thought = chunk.additional_kwargs.get("reasoning_delta", "")
+        if thought:
+            # 생각 글 조각은 화면에만 보낸다. 전체 생각 글은 마지막 청크의 reasoning 에 따로 오므로 합치지 않는다
+            if show:
+                emit_reasoning(thought)
+            continue
+
         if show and isinstance(chunk.content, str):
             emit(chunk.content)
 
@@ -321,6 +346,8 @@ def execute_calls(messages: list, tools: list[dict], img_paths: list[str] | None
     broken = last.additional_kwargs.get("broken_tool_calls", {})
     results = []
     for call in last.tool_calls:
+        # 실행 전에 어떤 도구를 부르는지 화면에 알린다(검색처럼 오래 걸리는 도구도 있다)
+        send_event({"type": "tool_start", "call_id": call["id"], "name": call["name"], "args": call["args"]})
         if used >= MAX_TOOL_CALLS:
             output = limit_output()
         elif call["id"] in broken:
@@ -343,4 +370,10 @@ def execute_calls(messages: list, tools: list[dict], img_paths: list[str] | None
             extra["image"] = observation_image(call["name"], output)
             images += 1
         results.append(ToolMessage(content=content, tool_call_id=call["id"], name=call["name"], additional_kwargs=extra))
+
+        # 실행 결과를 화면에 알린다. 확대본은 서버 파일 경로라서 graph_backend 가 자산 id로 바꿔 보낸다
+        send_event({
+            "type": "tool_end", "call_id": call["id"], "name": call["name"],
+            "ok": error is None, "result": display_result(content), "image_path": extra.get("image", ""),
+        })
     return results

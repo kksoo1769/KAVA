@@ -35,6 +35,8 @@ dependencies = [
     # KLaVA MLX 추론 mlx 백엔드
     "mlx==0.32.0; sys_platform == 'darwin'",
     "mlx-lm==0.31.3; sys_platform == 'darwin'",
+    # 대화 세션 저장(services/agent/kava_api/store.py)
+    "sqlalchemy==2.1.6",
 ]
 
 [[tool.uv.index]]

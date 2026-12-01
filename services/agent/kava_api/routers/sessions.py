@@ -19,7 +19,7 @@ from kava_api.errors import (
     LengthRequired,
     public_detail,
 )
-from kava_api.graph_backend import Delta, Progress
+from kava_api.graph_backend import Delta, Progress, ReasoningDelta, ToolEnd, ToolStart
 from kava_api.schemas import (
     AssetResponse,
     DeleteResponse,
@@ -28,6 +28,7 @@ from kava_api.schemas import (
     TurnRequest,
     TurnResponse,
     to_active_images,
+    to_trace_out,
 )
 
 
@@ -53,6 +54,7 @@ async def create_turn(session_id: SessionId, body: TurnRequest, service: Service
         turn_count=view.turn_count,
         history_reset=view.history_reset,
         active_images=to_active_images(view.images),
+        trace=to_trace_out(view.trace),
     )
 
 
@@ -63,7 +65,11 @@ def sse(event: str, data: dict) -> str:
 
 @router.post("/sessions/{session_id}/turns/stream")
 async def stream_turn(session_id: SessionId, body: TurnRequest, service: ServiceDep) -> StreamingResponse:
-    """한 턴을 SSE로 전달. 완료 이벤트에는 전체 답변을 담고 이후 오류는 이벤트로 처리."""
+    """한 턴을 SSE로 전달. 완료 이벤트에는 전체 답변과 생각 과정을 담고 이후 오류는 이벤트로 처리.
+
+    이벤트 종류: progress(진행 단계), delta(답변 조각), reasoning(생각 글 조각),
+    tool_start(도구 호출), tool_end(도구 결과), done(최종 응답), error(오류).
+    """
     async def gen() -> AsyncIterator[str]:
         # 세션 잠금이 스트림 소비 기간과 일치하도록 여기서 제너레이터를 소비한다
         try:
@@ -82,12 +88,28 @@ async def stream_turn(session_id: SessionId, body: TurnRequest, service: Service
                     # 델타에는 화면용 텍스트만 담는다
                     yield sse("delta", {"text": item.text})
                     continue
+                if isinstance(item, ReasoningDelta):
+                    yield sse("reasoning", {"text": item.text})
+                    continue
+                if isinstance(item, ToolStart):
+                    yield sse("tool_start", {"call_id": item.call_id, "name": item.name, "args": item.args})
+                    continue
+                if isinstance(item, ToolEnd):
+                    yield sse("tool_end", {
+                        "call_id": item.call_id,
+                        "name": item.name,
+                        "ok": item.ok,
+                        "result": item.result,
+                        "image_id": item.image_id or None,
+                    })
+                    continue
                 yield sse("done", TurnResponse(
                     session_id=session_id,
                     answer=item.answer,
                     turn_count=item.turn_count,
                     history_reset=item.history_reset,
                     active_images=to_active_images(item.images),
+                    trace=to_trace_out(item.trace),
                 ).model_dump())
         except KAVAError as exc:
             logger.warning("스트리밍 턴 실패 %s: %s(%s)", session_id, exc.code, exc.detail)
@@ -111,7 +133,10 @@ async def read_session(session_id: SessionId, service: ServiceDep) -> SessionRes
     return SessionResponse(
         session_id=view.session_id,
         turn_count=view.turn_count,
-        messages=[MessageOut(role=message.role, content=message.content) for message in view.messages],
+        messages=[
+            MessageOut(role=message.role, content=message.content, trace=to_trace_out(message.trace))
+            for message in view.messages
+        ],
         active_images=to_active_images(view.images),
         has_ocr_cache=view.has_ocr_cache,
     )

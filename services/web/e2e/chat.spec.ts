@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 const MOCK_API = "http://127.0.0.1:8100";
 
@@ -705,4 +705,406 @@ test("같은 파일을 다시 고르면 건너뛰고 알려 준다", async ({ pa
   await page.getByRole("button", { name: "3번째 이미지 dup.png 빼기", exact: true }).click();
   expect(await previewNames(page)).toEqual(["dup.png", "other.png"]);
   await expect(page.getByRole("button", { name: "1번째 이미지 dup.png 빼기", exact: true })).toHaveCount(1);
+});
+
+/**
+ * 목이 멈춰 둔 스트림을 하나 푼다. 목은 멈춘 스트림이 없으면 409로 답하므로, 스트림이 멈춤 자리에
+ * 닿을 때까지 다시 시도한다. 409는 아무것도 바꾸지 않아 여러 번 보내도 안전하다.
+ */
+async function releaseHeldStream(request: APIRequestContext) {
+  await expect.poll(async () => (await request.post(`${MOCK_API}/__e2e/release`)).status()).toBe(200);
+}
+
+test("생각 과정과 도구 사용을 실시간으로 펼쳐 보여 주고, 끝나면 확정된 trace로 바꿔 접는다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  // 목은 이 질문의 스트림을 두 번 멈춘다. 첫 도구(zoom_in)의 tool_end 앞과 done 바로 앞이다.
+  await page.getByLabel("메시지 입력").fill("도구를 써서 확인하고 결과를 기다려줘");
+  await page.getByLabel("메시지 보내기").click();
+
+  // 생각 글이 오면 pending 버블은 물러나고, 자라는 답변 버블이 펼친 생각 과정을 들고 나온다.
+  const live = page.locator("article.message.assistant.streaming");
+  const liveToggle = live.getByRole("button", { name: /생각하는 중/ });
+  await expect(liveToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("article.message.assistant.pending")).toHaveCount(0);
+  const firstThought = live.locator(".trace-thought").first();
+  await expect(firstThought).toHaveText("질문의 숫자가 작아서 확대해서 볼 필요가 있다.\n먼저 오른쪽 위를 확대한다.");
+
+  // 첫 번째 멈춤: tool_start와 tool_end 사이라 도구가 "실행 중"이고, 진행 문구는 생각 과정 머리글에 보인다.
+  const zoomStep = live.locator(".trace-tool").first();
+  await expect(zoomStep).toContainText("이미지 확대");
+  await expect(zoomStep).toContainText("zoom_in");
+  await expect(zoomStep.locator(".trace-state")).toHaveText("실행 중");
+  // zoom_in 인자는 풀어 쓴 문장으로 보인다. image는 장 수가 아니라 몇 번째 이미지인지다.
+  await expect(zoomStep.locator(".trace-zoom-summary")).toHaveText("2번 이미지에서 이 영역을 확대");
+  await expect(zoomStep.locator(".trace-zoom-area")).toContainText("가로 520~980, 세로 40~420");
+  await expect(zoomStep.locator(".trace-zoom-area")).toContainText("0~1000");
+  await expect(zoomStep.locator(".trace-args")).toHaveCount(0);
+  await expect(liveToggle).toContainText("도구를 사용하는 중");
+  // 도구를 부르기 전에 모델이 먼저 낸 답변 글은 일단 보인다. done이 오면 answer로 바뀌어 사라진다.
+  await expect(live.locator(".markdown")).toContainText("확대해서 확인해 볼게요.");
+
+  await releaseHeldStream(request);
+  await expect(zoomStep.locator(".trace-state")).toHaveText("완료");
+  await expect(zoomStep.getByRole("img", { name: "도구가 확대한 이미지" })).toHaveAttribute("src", /\/v1\/assets\/zoom-\d+$/);
+
+  // 두 번째 멈춤(done 바로 앞): 실시간 이벤트는 모두 왔다. 도구 결과 뒤에 온 생각 글은 앞 블록에
+  // 이어 붙지 않고 새 블록으로 열린다. 이 검사는 done이 trace를 바꾸기 전에만 의미가 있다.
+  await expect(live.locator(".trace-thought")).toHaveText([
+    "질문의 숫자가 작아서 확대해서 볼 필요가 있다.\n먼저 오른쪽 위를 확대한다.",
+    "확대본에서 42가 보인다. 출처를 검색해 한 번 더 확인한다.",
+    "검색은 실패했지만 확대본만으로 답할 수 있다.",
+  ]);
+  await expect(live.locator(".trace-steps > li")).toHaveCount(5);
+  // 목은 실시간 스트림에서 web_search의 tool_end를 일부러 빼먹었다. 그래서 지금은 "실행 중"이고,
+  // done의 trace로 바꿔야만 "실패"가 된다.
+  const liveSearch = live.locator(".trace-tool").nth(1);
+  await expect(liveSearch).toContainText("web_search");
+  await expect(liveSearch.locator(".trace-state")).toHaveText("실행 중");
+  await expect(liveSearch.locator(".trace-result")).toHaveCount(0);
+
+  await releaseHeldStream(request);
+
+  // 사용자가 손대지 않았으므로 done이 오면 생각 과정은 요약 한 줄로 접히고, 확정된 trace로 바뀐다.
+  const bubble = answerBubble(page, "로컬 모델 답변: 도구를 써서 확인하고 결과를 기다려줘");
+  await expect(bubble).toHaveCount(1);
+  const toggle = bubble.getByRole("button", { name: /생각 과정/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText("도구 2번 사용, 1번 실패");
+  await expect(bubble.locator(".trace-steps")).toHaveCount(0);
+  await expect(bubble.locator(".markdown")).not.toContainText("확대해서 확인해 볼게요.");
+
+  // 펼치면 생각 글 세 블록과 도구 두 개가 순서대로 있다. 조각으로 온 생각 글이 겹쳐 쌓이지 않았다.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(bubble.locator(".trace-steps > li")).toHaveCount(5);
+  await expect(bubble.locator(".trace-thought")).toHaveText([
+    "질문의 숫자가 작아서 확대해서 볼 필요가 있다.\n먼저 오른쪽 위를 확대한다.",
+    "확대본에서 42가 보인다. 출처를 검색해 한 번 더 확인한다.",
+    "검색은 실패했지만 확대본만으로 답할 수 있다.",
+  ]);
+
+  // 실시간으로는 끝나지 않았던 검색 도구가 done의 trace로 실패가 됐다. 실행 중으로 남은 도구는 없다.
+  await expect(bubble.locator(".trace-state.running")).toHaveCount(0);
+  const searchStep = bubble.locator(".trace-tool.failed");
+  await expect(searchStep).toContainText("web_search");
+  await expect(searchStep.locator(".trace-state")).toHaveText("실패");
+  // 실패한 도구는 오류 결과가 처음부터 펼쳐져 있고, 성공한 도구의 결과는 눌러야 보인다.
+  await expect(searchStep.getByRole("button", { name: "결과 접기" })).toHaveAttribute("aria-expanded", "true");
+  await expect(searchStep.locator(".trace-result-body")).toContainText("TAVILY_API_KEY");
+  const doneZoom = bubble.locator(".trace-tool.ok");
+  const resultToggle = doneZoom.getByRole("button", { name: "결과 보기" });
+  await expect(resultToggle).toHaveAttribute("aria-expanded", "false");
+  await resultToggle.click();
+  await expect(doneZoom.getByRole("button", { name: "결과 접기" })).toHaveAttribute("aria-expanded", "true");
+  // 원래 결과 JSON은 결과 토글 안에 그대로 있다.
+  await expect(doneZoom.locator(".trace-result-body")).toContainText('"image": 2');
+  await expect(doneZoom.locator(".trace-result-body")).toContainText('"width": 460');
+
+  // 확대본은 눌러 크게 보거나 새 탭으로 연다. 링크 이름에는 어느 도구의 결과인지가 들어 있다.
+  await doneZoom.getByRole("button", { name: "확대 이미지 크게 보기" }).click();
+  await expect(doneZoom.getByRole("button", { name: "확대 이미지 작게 보기" })).toBeVisible();
+  await expect(doneZoom.locator(".trace-crop")).toHaveClass(/enlarged/);
+  const newTab = doneZoom.getByRole("link", { name: "도구 1 이미지 확대 결과를 새 탭에서 열기" });
+  await expect(newTab).toHaveAttribute("target", "_blank");
+  await expect(newTab).toHaveAttribute("href", /\/v1\/assets\/zoom-\d+$/);
+  const loaded = await doneZoom.locator("img").evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0);
+  expect(loaded).toBe(true);
+});
+
+test("스트리밍 중에 직접 펼침을 고른 생각 과정은 끝나도 그대로 둔다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  await page.getByLabel("메시지 입력").fill("도구를 써서 다시 보고 결과를 기다려줘");
+  await page.getByLabel("메시지 보내기").click();
+
+  const live = page.locator("article.message.assistant.streaming");
+  const liveToggle = live.getByRole("button", { name: /생각하는 중/ });
+  await expect(live.locator(".trace-tool .trace-state")).toHaveText("실행 중");
+  // 접었다가 다시 펼친다. 결과는 처음과 같지만 "사용자가 골랐다"는 사실이 남는다.
+  await liveToggle.click();
+  await expect(liveToggle).toHaveAttribute("aria-expanded", "false");
+  await liveToggle.click();
+  await expect(liveToggle).toHaveAttribute("aria-expanded", "true");
+
+  await releaseHeldStream(request);
+  await expect(live.locator(".trace-thought")).toHaveCount(3);
+  await releaseHeldStream(request);
+
+  const bubble = answerBubble(page, "로컬 모델 답변: 도구를 써서 다시 보고 결과를 기다려줘");
+  await expect(bubble).toHaveCount(1);
+  const toggle = bubble.getByRole("button", { name: /생각 과정/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toBeFocused();
+  await expect(bubble.locator(".trace-steps > li")).toHaveCount(5);
+});
+
+test("스트리밍 중에 목록 안에서 펼친 결과와 크게 본 확대본은 끝나도 그대로 둔다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  await page.getByLabel("메시지 입력").fill("도구를 써서 살펴보고 결과를 기다려줘");
+  await page.getByLabel("메시지 보내기").click();
+
+  const live = page.locator("article.message.assistant.streaming");
+  await expect(live.locator(".trace-tool .trace-state")).toHaveText("실행 중");
+  await releaseHeldStream(request);
+  // done 바로 앞에서 멈춘 동안, 머리글은 건드리지 않고 목록 안에서만 결과를 펼치고 확대본을 키운다.
+  await expect(live.locator(".trace-thought")).toHaveCount(3);
+  const liveZoom = live.locator(".trace-tool").first();
+  await liveZoom.getByRole("button", { name: "결과 보기" }).click();
+  await liveZoom.getByRole("button", { name: "확대 이미지 크게 보기" }).click();
+  await releaseHeldStream(request);
+
+  // 목록 안에서 손댄 것도 사용자의 선택이다. done이 와도 접지 않고, 펼친 결과와 키운 확대본도 그대로다.
+  const bubble = answerBubble(page, "로컬 모델 답변: 도구를 써서 살펴보고 결과를 기다려줘");
+  await expect(bubble).toHaveCount(1);
+  await expect(bubble.getByRole("button", { name: /생각 과정/ })).toHaveAttribute("aria-expanded", "true");
+  const doneZoom = bubble.locator(".trace-tool.ok");
+  await expect(doneZoom.getByRole("button", { name: "결과 접기" })).toHaveAttribute("aria-expanded", "true");
+  await expect(doneZoom.getByRole("button", { name: "확대 이미지 작게 보기" })).toBeVisible();
+  await expect(doneZoom.locator(".trace-crop")).toHaveClass(/enlarged/);
+  // 크게 보기 버튼에 있던 초점도 body로 떨어지지 않았다.
+  await expect(doneZoom.getByRole("button", { name: "확대 이미지 작게 보기" })).toBeFocused();
+});
+
+test("생각 과정은 새로고침한 뒤에도 접힌 채로 되살아나고, 좁은 화면에서도 넘치지 않는다", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  await page.getByLabel("메시지 입력").fill("도구를 써서 확인해줘");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 도구를 써서 확인해줘")).toHaveCount(1);
+  // 생각 과정이 없는 답은 칸 자체가 없다.
+  await page.getByLabel("메시지 입력").fill("평범한 질문");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 평범한 질문")).toHaveCount(1);
+
+  await page.reload();
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  const bubble = answerBubble(page, "로컬 모델 답변: 도구를 써서 확인해줘");
+  await expect(bubble).toHaveCount(1);
+  await expect(answerBubble(page, "로컬 모델 답변: 평범한 질문").locator(".trace")).toHaveCount(0);
+  await expect(page.locator("article.message.user .trace")).toHaveCount(0);
+
+  const toggle = bubble.getByRole("button", { name: /생각 과정/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText("도구 2번 사용, 1번 실패");
+  await toggle.click();
+  await expect(bubble.locator(".trace-steps > li")).toHaveCount(5);
+  await expect(bubble.locator(".trace-tool.ok img")).toHaveAttribute("src", /\/v1\/assets\/zoom-\d+$/);
+
+  // 긴 검색어와 결과, 크게 본 확대본이 모두 펼쳐져도 화면이 옆으로 밀리지 않는다.
+  await bubble.locator(".trace-tool.ok").getByRole("button", { name: "결과 보기" }).click();
+  await bubble.getByRole("button", { name: "확대 이미지 크게 보기" }).click();
+  await expect(bubble.locator(".trace-tool.failed .trace-args")).toContainText("memory-usage-comparison-2026");
+  const pageOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(pageOverflow).toBeLessThanOrEqual(1);
+  const argsFit = await bubble
+    .locator(".trace-tool.failed")
+    .evaluate((element) => element.scrollWidth <= element.clientWidth + 1);
+  expect(argsFit).toBe(true);
+});
+
+test("생각 과정을 받던 중 오류가 나면 질문과 생각 과정을 함께 되돌린다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  // 목은 첫 도구를 시작한 뒤 멈췄다가, 풀어 주면 error 이벤트로 턴을 끝낸다.
+  await page.getByLabel("메시지 입력").fill("도구를 써서 하다가 도구 오류를 내고 결과를 기다려줘");
+  await page.getByLabel("메시지 보내기").click();
+
+  // 오류 전에는 생각 과정과 실행 중인 도구가 실제로 화면에 있었다. 그래야 아래 검사가 "되돌렸다"는 뜻이 된다.
+  const live = page.locator("article.message.assistant.streaming");
+  await expect(live.locator(".trace")).toBeVisible();
+  await expect(live.locator(".trace-thought").first()).toContainText("확대해서 볼 필요가 있다");
+  await expect(live.locator(".trace-tool .trace-state")).toHaveText("실행 중");
+
+  await releaseHeldStream(request);
+  await expect(page.getByRole("alert")).toContainText("모델 응답이 중간에 끊겼습니다.");
+  await expect(page.locator("article.message")).toHaveCount(0);
+  await expect(page.locator(".trace")).toHaveCount(0);
+  await expect(page.getByLabel("메시지 입력")).toHaveValue("도구를 써서 하다가 도구 오류를 내고 결과를 기다려줘");
+});
+
+test("보낸 사진의 blob 미리보기가 해제돼도 서버의 같은 이미지로 다시 불러온다", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  await page.locator('input[type="file"]').setInputFiles(png("revoked.png"));
+  const sent = await sendAndCapture(page, "이 사진을 봐줘");
+  await expect(answerBubble(page, "이 사진을 봐줘 (이미지 1장)")).toHaveCount(1);
+
+  // 보낸 뒤에도 미리보기는 브라우저가 그린 blob: 주소를 쓴다. 개발 중 Fast Refresh가 정리 effect를
+  // 돌리면 이 주소가 해제되는데, 상태에는 그대로 남는다. 그 상황을 직접 만든다.
+  const blobUrl = await page.locator(".image-tab-thumb img").getAttribute("src");
+  expect(blobUrl).toMatch(/^blob:/);
+  await page.evaluate((url) => URL.revokeObjectURL(url), blobUrl!);
+
+  // 패널을 다시 열면 새로 그리는 미리보기가 해제된 주소를 못 열고, 서버의 같은 이미지로 바꿔 불러온다.
+  await openImagePanel(page);
+  const preview = page.getByRole("img", { name: "revoked.png 미리보기" });
+  await expect(preview).toHaveAttribute("src", new RegExp(`/v1/assets/${sent.images![0].image_id}$`));
+  await expect
+    .poll(() => preview.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0))
+    .toBe(true);
+  await expect(preview).toBeVisible();
+  await expect(page.getByText("미리보기를 불러올 수 없습니다")).toBeHidden();
+});
+
+/**
+ * 열린 대화의 첫 세션 조회가 끝날 때까지 기다린다. 보내기 버튼은 그 조회가 끝나야 켜지고, 기록 없음
+ * 안내도 같은 렌더에서 정해지므로 이것을 신호로 쓴다. 입력창이 비어 있으면 잠깐 글을 넣었다가 비운다.
+ */
+async function waitForHistoryLoaded(page: Page) {
+  const composer = page.getByLabel("메시지 입력");
+  const empty = !(await composer.inputValue());
+  if (empty) await composer.fill("조회 확인");
+  await expect(page.getByLabel("메시지 보내기")).toBeEnabled();
+  if (empty) await composer.fill("");
+}
+
+/** 세션 조회(GET /v1/sessions/{id})를 풀어 줄 때까지 붙잡아 둔다. 돌려준 함수를 부르면 모두 풀린다. */
+async function holdSessionGets(page: Page) {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/v1\/sessions\/[^/]+$/, async (route) => {
+    if (route.request().method() === "GET") await gate;
+    await route.continue();
+  });
+  return release;
+}
+
+test("서버에 기록이 없는 대화는 이유를 알리고 목록에서 지울 수 있게 한다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  const notice = page.getByText("이 대화 기록을 서버에서 찾을 수 없습니다. 서버가 저장 기능을 쓰기 전에 나눈 대화일 수 있습니다.");
+  const emptyState = page.getByText("무엇을 함께 살펴볼까요?");
+  // 막 만든 대화는 서버에 아직 없어 404지만, 턴을 끝낸 적이 없으므로 안내 없이 첫 화면을 보인다.
+  // 조회가 끝나기 전에는 어느 쪽이든 안내가 없으므로, 조회가 끝난 뒤에 확인해야 의미가 있다.
+  await waitForHistoryLoaded(page);
+  await expect(emptyState).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  // 턴을 끝낸 대화는 목록에 "썼다"는 표시가 남는다. 그 뒤 서버가 이 대화를 잃어버린다.
+  await page.getByLabel("메시지 입력").fill("서버가 잊을 대화");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 서버가 잊을 대화")).toHaveCount(1);
+  const stored = await page.evaluate(
+    () => JSON.parse(localStorage.getItem("kava.local.sessions.v1") ?? "[]") as Array<{ id: string; used?: boolean }>,
+  );
+  expect(stored[0].used).toBe(true);
+  expect((await (await request.post(`${MOCK_API}/__e2e/forget-session/${stored[0].id}`)).json()).forgotten).toBe(true);
+
+  // used 칸이 생기기 전에 저장된 예전 목록도 넣는다. 제목이 바뀐 대화는 쓴 대화, "새 대화"는 안 쓴 대화다.
+  await page.evaluate(() => {
+    const list = JSON.parse(localStorage.getItem("kava.local.sessions.v1") ?? "[]");
+    list.push(
+      { id: "session_legacy-missing", title: "예전에 나눈 대화", updatedAt: 2 },
+      { id: "session_legacy-unused", title: "새 대화", updatedAt: 1 },
+    );
+    localStorage.setItem("kava.local.sessions.v1", JSON.stringify(list));
+  });
+  await page.reload();
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+
+  // 맨 위(서버가 잃어버린 대화)가 열린다. 빈 첫 화면 대신 이유를 알린다.
+  await expect(notice).toBeVisible();
+  await expect(emptyState).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const openRow = (title: string) => sessionRows(page).filter({ hasText: title }).locator("button").first().click();
+  await openRow("예전에 나눈 대화");
+  await expect(notice).toBeVisible();
+  await openRow("새 대화");
+  await waitForHistoryLoaded(page);
+  await expect(emptyState).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  // 안내의 버튼으로 목록에서 지운다. 지우면 남은 맨 위 대화가 열리고, 그것도 서버에 없으면 같은 안내가 뜬다.
+  await openRow("예전에 나눈 대화");
+  await page.getByRole("button", { name: "목록에서 지우기" }).click();
+  await expect(sessionRows(page).filter({ hasText: "예전에 나눈 대화" })).toHaveCount(0);
+  // 누른 버튼이 사라지므로 초점은 입력창으로 간다.
+  await expect(page.getByLabel("메시지 입력")).toBeFocused();
+  await expect(page.locator(".session-row.active")).toHaveText(/서버가 잊을 대화/);
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "목록에서 지우기" }).click();
+  await expect(sessionRows(page).filter({ hasText: "서버가 잊을 대화" })).toHaveCount(0);
+  await expect(sessionRows(page)).toHaveCount(1);
+  await waitForHistoryLoaded(page);
+  await expect(emptyState).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  // 새 대화 버튼으로 만든 대화도 턴을 끝내기 전에는 안내 없이 첫 화면이다.
+  await page.locator("button.new-chat").click();
+  await waitForHistoryLoaded(page);
+  await expect(emptyState).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("기록이 없던 대화에 턴이 생긴 뒤 다시 열면, 조회 중에도 기록 없음 안내를 보이지 않는다", async ({ page, request }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  const notice = page.getByText("이 대화 기록을 서버에서 찾을 수 없습니다. 서버가 저장 기능을 쓰기 전에 나눈 대화일 수 있습니다.");
+  await page.getByLabel("메시지 입력").fill("다시 살릴 대화");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 다시 살릴 대화")).toHaveCount(1);
+  const sessionId = await page.evaluate(
+    () => (JSON.parse(localStorage.getItem("kava.local.sessions.v1") ?? "[]") as Array<{ id: string }>)[0].id,
+  );
+  await request.post(`${MOCK_API}/__e2e/forget-session/${sessionId}`);
+  await page.reload();
+  await expect(notice).toBeVisible();
+
+  // 안내가 뜬 대화에서 다시 질문하면 서버에 대화가 생긴다.
+  await page.getByLabel("메시지 입력").fill("다시 살린 뒤 질문");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 다시 살린 뒤 질문")).toHaveCount(1);
+  await expect(notice).toHaveCount(0);
+
+  // 세션 조회를 붙잡아 둔 채 새 대화로 갔다가 곧바로 돌아온다. 돌아온 대화의 조회가 아직 끝나지 않았다.
+  const release = await holdSessionGets(page);
+  await page.locator("button.new-chat").click();
+  await sessionRows(page).filter({ hasText: "다시 살릴 대화" }).locator("button").first().click();
+  await expect(page.locator(".session-row.active")).toHaveText(/다시 살릴 대화/);
+  // 조회 전이라 서버에 기록이 있는지 모른다. 예전 판단(기록 없음)을 꺼내 보이지 않는다.
+  await expect(notice).toHaveCount(0);
+  await page.getByLabel("메시지 입력").fill("조회 중 질문");
+  await expect(page.getByLabel("메시지 보내기")).toBeDisabled();
+
+  release();
+  await expect(answerBubble(page, "로컬 모델 답변: 다시 살린 뒤 질문")).toHaveCount(1);
+  await waitForHistoryLoaded(page);
+  await expect(notice).toHaveCount(0);
+  await page.unroute(/\/v1\/sessions\/[^/]+$/);
+});
+
+test("다른 대화에 갔다가 곧바로 돌아오면, 돌아온 대화의 조회가 끝나기 전에는 보낼 수 없다", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText("KAVA 준비됨")).toBeVisible();
+  await page.getByLabel("메시지 입력").fill("먼저 나눈 대화");
+  await page.getByLabel("메시지 보내기").click();
+  await expect(answerBubble(page, "로컬 모델 답변: 먼저 나눈 대화")).toHaveCount(1);
+
+  // 이 대화는 이미 한 번 조회를 마쳤다. 그 기억이 남아 있으면 돌아오자마자 보내기가 켜지고, 보낸 뒤
+  // 도착한 조회 결과가 낡은 것으로 버려져 "먼저 나눈 대화"가 화면에서 사라진다.
+  const release = await holdSessionGets(page);
+  await page.locator("button.new-chat").click();
+  await sessionRows(page).filter({ hasText: "먼저 나눈 대화" }).locator("button").first().click();
+  const send = page.getByLabel("메시지 보내기");
+  await page.getByLabel("메시지 입력").fill("돌아와서 질문");
+  await expect(send).toBeDisabled();
+  await expect(send).toHaveAttribute("title", "대화를 불러오는 중입니다.");
+
+  release();
+  await expect(answerBubble(page, "로컬 모델 답변: 먼저 나눈 대화")).toHaveCount(1);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(answerBubble(page, "로컬 모델 답변: 돌아와서 질문")).toHaveCount(1);
+  await expect(answerBubble(page, "로컬 모델 답변: 먼저 나눈 대화")).toHaveCount(1);
+  await expect(page.locator("article.message.user")).toHaveCount(2);
+  await page.unroute(/\/v1\/sessions\/[^/]+$/);
 });

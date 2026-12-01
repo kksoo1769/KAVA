@@ -154,6 +154,17 @@ button { color: inherit; }
 .suggestions button:hover { transform: translateY(-2px); border-color: #a9bbb4; box-shadow: 0 8px 22px rgba(45,65,58,.07); }
 .suggestions span { color: var(--accent); }
 
+/* 목록에는 있지만 서버에 기록이 없는 대화의 안내. 첫 화면과 같은 자리에 놓되 경고 톤으로 둔다. */
+.missing-session { align-self: center; width: min(520px, 100%); padding: 26px 24px 24px; word-break: keep-all; border: 1px solid #ead3d0; border-radius: 16px; background: #fffaf9; text-align: center; }
+.missing-session-mark { display: grid; width: 38px; height: 38px; margin: 0 auto 14px; place-items: center; border-radius: 999px; background: #f3d8d5; color: var(--danger); font-size: 17px; font-weight: 800; }
+.missing-session h1 { margin: 0; font-size: 18px; font-weight: 680; letter-spacing: -.015em; }
+.missing-session p { margin: 10px 0 0; color: var(--ink); font-size: 13.5px; line-height: 1.7; }
+.missing-session p.missing-session-hint { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.missing-session button { margin-top: 18px; padding: 9px 16px; border: 1px solid #e3bfba; border-radius: 10px; background: white; color: var(--danger); cursor: pointer; font-size: 13px; font-weight: 680; transition: background .15s, border-color .15s; }
+.missing-session button:hover { border-color: var(--danger); background: #fff1ef; }
+.missing-session button:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
+.missing-session button:disabled { cursor: not-allowed; opacity: .5; }
+
 .message-column { width: min(780px, 100%); }
 .message { display: grid; grid-template-columns: 36px 1fr; gap: 14px; margin: 0 0 30px; }
 .message.user { margin-left: 72px; }
@@ -251,6 +262,84 @@ button { color: inherit; }
 }
 @keyframes caret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 
+/* ---------- 생각 과정 ---------- */
+/*
+ * 답변 위에 놓는 접이식 칸. 머리글은 알약 모양의 버튼이고, 펼치면 왼쪽 세로줄을 따라 생각 글과
+ * 도구 카드가 일어난 순서대로 놓인다. 답변보다 한 단계 낮은 글자 크기와 흐린 색으로 둔다.
+ */
+.trace { min-width: 0; margin: 0 0 12px; }
+.trace-toggle { display: inline-flex; max-width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 5px 11px 5px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--muted); cursor: pointer; font-size: 12px; line-height: 1.4; text-align: left; transition: border-color .15s, background .15s, color .15s; }
+.trace-toggle:hover { border-color: #b9c7c1; background: white; color: var(--ink); }
+.trace-toggle:focus-visible, .trace-result-toggle:focus-visible, .trace-crop-thumb:focus-visible, .trace-crop-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trace-title { flex: 0 0 auto; color: var(--ink); font-weight: 650; }
+.trace-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: label-in .3s ease both; }
+/* 글자 화살표는 작은 크기에서 점처럼 뭉개져 테두리 두 변으로 그린다. 접힘은 아래, 펼침은 위를 가리킨다. */
+.trace-chevron { flex: 0 0 auto; width: 6px; height: 6px; margin: 0 1px 3px 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); transition: transform .15s; }
+.trace-toggle[aria-expanded="true"] .trace-chevron { transform: translateY(3px) rotate(225deg); }
+/* 결과 토글은 흔한 펼침 표시를 따른다. 접혀 있으면 오른쪽, 펼치면 아래를 가리킨다. */
+.trace-result-toggle .trace-chevron { margin: 0 2px 0 0; transform: rotate(-45deg); }
+.trace-result-toggle[aria-expanded="true"] .trace-chevron { transform: translateY(-2px) rotate(45deg); }
+.trace-mark { flex: 0 0 auto; width: 7px; height: 7px; border: 1.5px solid var(--accent); border-radius: 999px; }
+.trace-dots { display: flex; flex: 0 0 auto; gap: 3px; }
+.trace-dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--accent); animation: pulse 1.15s infinite ease-in-out; }
+.trace-dots i:nth-child(2) { animation-delay: .15s; }
+.trace-dots i:nth-child(3) { animation-delay: .3s; }
+.trace.live .trace-toggle { border-color: #cbded6; background: var(--accent-soft); }
+
+.trace-steps { display: grid; min-width: 0; gap: 10px; margin: 10px 0 0 7px; padding: 2px 0 2px 17px; border-left: 2px solid var(--line); list-style: none; }
+.trace-step { position: relative; min-width: 0; }
+/* 세로줄 위의 마디. 생각 글은 빈 동그라미, 도구는 상태 색으로 채운 동그라미다. */
+.trace-step::before { content: ""; position: absolute; top: 8px; left: -23px; width: 8px; height: 8px; border: 2px solid var(--line); border-radius: 999px; background: var(--paper); }
+.trace-tool::before { top: 15px; border-color: var(--paper); background: #9aa8a3; }
+.trace-tool.ok::before { background: var(--accent); }
+.trace-tool.failed::before { background: var(--danger); }
+.trace-thought { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trace-thought.typing::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; transform: translateY(2px); background: var(--muted); animation: caret 1.05s steps(2, start) infinite; }
+
+.trace-tool { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: white; }
+.trace-tool.failed { border-color: #edd1ce; }
+.trace-tool-head { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; }
+.trace-tool-head strong { min-width: 0; font-weight: 680; overflow-wrap: anywhere; }
+.trace-tool-name { padding: 1px 6px; border-radius: 5px; background: var(--soft); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.trace-state { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 2px 8px; border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 11px; font-weight: 650; white-space: nowrap; }
+.trace-state.ok { background: var(--accent-soft); color: var(--accent); }
+.trace-state.failed { background: #fff1ef; color: var(--danger); }
+.trace-state-mark { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+/* 실행 중에는 점 대신 도는 고리를 보여 준다. */
+.trace-state.running .trace-state-mark { width: 9px; height: 9px; border: 1.5px solid currentColor; border-right-color: transparent; background: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 인자는 이름과 값을 한 줄씩 놓는다. 긴 값(검색어, 주소)은 아무 곳에서나 줄을 바꿔 버블을 넘지 않게 한다. */
+.trace-args { display: grid; min-width: 0; gap: 3px; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.55; }
+.trace-args > div { display: flex; min-width: 0; gap: 8px; }
+/* 이름 칸은 흰 바탕에서 4.5:1 이상이 되도록 --muted를 쓴다. 아주 긴 이름도 줄을 바꿔 칸을 넘지 않는다. */
+.trace-args dt { flex: 0 0 auto; max-width: 40%; color: var(--muted); overflow-wrap: anywhere; }
+.trace-args dd { min-width: 0; margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+
+/* zoom_in 인자를 풀어 쓴 줄. 몇 번째 이미지의 어느 영역인지를 문장으로 보인다. */
+.trace-zoom { display: grid; min-width: 0; gap: 3px; word-break: keep-all; }
+.trace-zoom-summary { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.trace-zoom-area { display: flex; min-width: 0; gap: 8px; margin: 0; color: var(--ink); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.trace-zoom-label { flex: 0 0 auto; color: var(--muted); }
+.trace-zoom-scale { color: var(--muted); }
+
+.trace-result { min-width: 0; }
+.trace-result-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 11.5px; font-weight: 650; }
+.trace-result-body { max-height: 280px; margin: 6px 0 0; padding: 10px 11px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trace-tool.failed .trace-result-body { border-color: #edd1ce; background: #fff8f7; }
+
+/* 확대본은 작은 미리보기로 두고, 누르면 버블 폭까지 키운다. 새 탭 링크로 원본 크기도 볼 수 있다. */
+.trace-crop { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-end; gap: 6px 10px; }
+.trace-crop-thumb { display: block; max-width: 100%; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); cursor: zoom-in; }
+.trace-crop-thumb img { display: block; width: 168px; height: 112px; object-fit: contain; image-rendering: auto; }
+.trace-crop.enlarged { flex-direction: column; align-items: stretch; }
+.trace-crop.enlarged .trace-crop-thumb { cursor: zoom-out; }
+.trace-crop.enlarged .trace-crop-thumb img { width: 100%; height: auto; max-height: 70vh; }
+.trace-crop-link { color: var(--accent); font-size: 11.5px; font-weight: 650; text-decoration: none; }
+.trace-crop-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.trace-crop.enlarged .trace-crop-link { align-self: flex-start; }
+.trace-crop-fallback { display: grid; width: 168px; height: 112px; place-items: center; padding: 0 10px; border: 1px dashed var(--line); border-radius: 9px; color: var(--muted); font-size: 11px; text-align: center; }
+
 .composer-wrap { position: fixed; z-index: 15; right: 0; bottom: 0; left: 286px; padding: 20px 24px 14px; background: linear-gradient(to bottom, rgba(252,253,252,0), var(--paper) 27%); }
 .composer, .attachment-warning, .error-banner, .local-note { width: min(780px, 100%); margin-right: auto; margin-left: auto; }
 .composer { position: relative; min-height: 106px; padding: 16px 15px 12px; border: 1px solid #cad5d0; border-radius: 18px; background: white; box-shadow: 0 12px 40px rgba(35,54,47,.1); transition: border-color .15s, box-shadow .15s; }
@@ -301,4 +390,9 @@ button { color: inherit; }
    * 초당 수만 번 점멸하는 스트로브가 된다. 커서는 아예 멈춘 상태로 켜 둔다.
    */
   .message.streaming .markdown > :last-child::after { animation: none !important; opacity: 1; }
+  .trace-thought.typing::after { animation: none !important; opacity: 1; }
+  /* 위 규칙만 두면 무한 반복하는 점 맥박이 .01ms 주기로 깜빡인다. 아예 멈춰 점 세 개로 둔다. */
+  .thinking i, .trace-dots i { animation: none !important; opacity: .7; }
+  /* 도는 고리도 같은 이유로 멈춘다. 끊긴 고리 모양만으로도 "실행 중"이 읽힌다. */
+  .trace-state.running .trace-state-mark { animation: none !important; }
 }

@@ -171,6 +171,25 @@ def result_text(name: str, call_id: str, output: dict) -> str:
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+# 화면의 생각 과정에 보여 줄 도구 결과 글의 최대 길이. 검색 결과처럼 긴 결과는 뒤를 자른다
+MAX_DISPLAY_RESULT = 3000
+
+
+def display_result(content: str) -> str:
+    """도구 결과 문자열(result_text)에서 화면에 보여 줄 글을 만든다.
+
+    결과 문자열은 {"call_id", "name", "output"} 모양의 JSON 이라, 사람이 읽을 output 만 줄을 나눠 보여 준다.
+    """
+    try:
+        output = json.loads(content)["output"]
+        text = json.dumps(output, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError, KeyError):
+        text = str(content) # JSON 이 아니면 그대로 보여 준다
+    if len(text) > MAX_DISPLAY_RESULT:
+        text = text[:MAX_DISPLAY_RESULT] + "\n...(이하 생략)"
+    return text
+
+
 def error_of(content: str) -> tuple[str, str] | None:
     """도구 결과 문자열이 오류 결과면 (도구 이름, 오류 문구)를, 아니면 None을 돌려준다."""
     try:

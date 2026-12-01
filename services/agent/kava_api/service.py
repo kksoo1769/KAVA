@@ -4,9 +4,9 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
 from kava_api.assets import AssetStore
-from kava_api.domain import ConversationState, ImageRef, Message
+from kava_api.domain import ConversationState, ImageRef, Message, TraceStep
 from kava_api.errors import UpstreamFailure
-from kava_api.graph_backend import Delta, GraphBackend, Progress, TurnResult
+from kava_api.graph_backend import GraphBackend, StreamItem, TurnResult
 from kava_api.graph_state import ImgKind
 from kava_api.store import ConversationStore
 
@@ -24,6 +24,7 @@ class TurnView:
     turn_count: int # 몇번째 턴인지
     history_reset: bool # 히스토리 리셋 여부
     images: list[ImageView] # 대화에 붙은 이미지(넣은 순서)
+    trace: list[TraceStep] # 답을 만든 생각 과정(생각 글과 도구 사용)
 
 @dataclass(frozen=True, slots=True)
 class ConversationView:
@@ -74,8 +75,8 @@ class TurnService:
         *,
         clear_images: bool = False,
         request_id: str | None = None,
-    ) -> AsyncIterator[Progress | Delta | TurnView]:
-        """한 턴을 처리하면서 진행 상황과 답변 조각을 내고, 마지막에 결과를 낸다. 실패시 이전 상태로 되돌린다.
+    ) -> AsyncIterator[StreamItem | TurnView]:
+        """한 턴을 처리하면서 진행 상황, 답변 조각, 생각 과정을 내고, 마지막에 결과를 낸다. 실패시 이전 상태로 되돌린다.
 
         img_ids 는 이번 턴에 볼 이미지들이다(넣은 순서). 지금 붙은 이미지들과 다르면 새 대화로 시작한다.
         """
@@ -106,21 +107,22 @@ class TurnService:
 
             view = None
             async for item in self._backend.stream_turn(state, question):
-                if isinstance(item, (Progress, Delta)):
-                    yield item
+                if not isinstance(item, TurnResult):
+                    yield item # 화면에 보낼 값은 그대로 전달한다
                     continue
 
                 result: TurnResult = item
                 for image, found in zip(state.images, result.images, strict=True):
                     image.kind = found.kind
                     image.ocr_cache = found.ocr_cache
-                state.append_turn(question, result.answer, max_turns=self._max_turns)
+                state.append_turn(question, result.answer, max_turns=self._max_turns, trace=result.trace)
 
                 view = TurnView(
                     answer=result.answer,
                     turn_count=state.turn_count,
                     history_reset=history_reset,
                     images=image_views(state),
+                    trace=result.trace,
                 )
                 yield view
 
@@ -142,7 +144,7 @@ class TurnService:
     ) -> TurnView:
         """스트리밍이 없는 한 턴의 결과만 반환.
 
-        stream_turn을 사용하되, 처리 중에 발생하는 Progress와 Delta를 무시하고 끝까지 처리 후 최종 TurnView만 확인해 반환한다."""
+        stream_turn을 사용하되, 처리 중에 발생하는 진행 상황과 조각들을 무시하고 끝까지 처리 후 최종 TurnView만 확인해 반환한다."""
         view = None
         async for item in self.stream_turn(
             session_id, question, img_ids, clear_images=clear_images, request_id=request_id
