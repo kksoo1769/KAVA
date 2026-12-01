@@ -35,15 +35,43 @@ KLaVA(Korean LAnguage and Vision Assistant)는 KAVA를 위해 학습한 모델�
 
 ## 실행 방법
 
-Apple Silicon 맥, uv, Node.js 22.13 이상, pnpm이 필요합니다.
+Apple Silicon 맥, uv, Node.js 22.13 이상, pnpm이 필요합니다. 문서와 표의 글자 인식은 macOS 26 이상에서 동작합니다.
+
+설치하고 모델을 받습니다. 세 번째 명령은 문서와 표의 글자를 읽는 Apple Vision 실행 파일을 만듭니다.
 
 ```bash
 git clone https://github.com/kksoo1769/KAVA && cd KAVA && uv sync
-uv run hf download PangS00oo/EXAONE-KLaVA-2 --local-dir runs/klava_dpo_zoompatch_c1106/ckpts/fin
-uv run uvicorn kava.serving.klava_server:app --port 8001   # 추론 서버
-uv run uvicorn kava_api.app:app --port 8000                 # 에이전트 서버
-cd services/web && pnpm install && cp .env.example .env.local && pnpm dev   # 웹 화면
 ```
+
+```bash
+uv run hf download PangS00oo/EXAONE-KLaVA-2 --local-dir runs/klava_dpo_zoompatch_c1106/ckpts/fin
+```
+
+```bash
+xcrun swiftc -O -target arm64-apple-macosx26.0 services/vision/VisionOCR.swift -o services/vision/vision-ocr -framework Vision -framework ImageIO -framework DataDetection
+```
+
+세 서버는 저장소 루트에서 터미널을 하나씩 열어 각각 띄웁니다. 앞의 두 서버는 끝나지 않고 계속 실행되기 때문입니다.
+
+1. 추론 서버(포트 8001)
+
+```bash
+uv run uvicorn kava.serving.klava_server:app --port 8001
+```
+
+2. 에이전트 서버(포트 8000)
+
+```bash
+uv run uvicorn kava_api.app:app --port 8000
+```
+
+3. 웹 화면(포트 3000)
+
+```bash
+cd services/web && pnpm install && cp .env.example .env.local && pnpm dev
+```
+
+세 서버가 모두 뜨면 <http://localhost:3000>에 접속합니다.
 
 ## KLaVA-2 학습 데이터
 
