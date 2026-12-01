@@ -109,8 +109,11 @@ class ChatKLaVA(BaseChatModel):
         schemas = [convert_to_openai_tool(tool) for tool in tools] # convert_to_openai_tool: tool 함수의 이름, docstring, 인자 스키마를 json으로 변환
         return self.bind(tools=schemas, **kwargs)
 
-    def build_payload(self, messages, tools=None, stream: bool = False) -> dict:
-        """일반 응답과 스트리밍 응답에 공통으로 사용할 요청 본문을 생성."""
+    def build_payload(self, messages, tools=None, stream: bool = False, stop_without_tool_call: bool = False) -> dict:
+        """일반 응답과 스트리밍 응답에 공통으로 사용할 요청 본문을 생성.
+
+        stop_without_tool_call 이면 서버가 생각이 끝난 뒤 도구를 부르지 않는 답으로 정해진 순간 생성을 멈춘다.
+        """
         payload = {
             "messages": to_chat_messages(messages),
             "temperature": self.temperature,
@@ -121,6 +124,8 @@ class ChatKLaVA(BaseChatModel):
             payload["tools"] = tools
         if stream:
             payload["stream"] = True
+        if stop_without_tool_call:
+            payload["stop_without_tool_call"] = True
         return payload
 
     def to_message(self, data: dict, first_number: int = 1) -> AIMessage:
@@ -150,7 +155,8 @@ class ChatKLaVA(BaseChatModel):
 
         마지막 청크에는 일반 응답과 동일한 내용과 도구 호출 정보를 담는다.
         """
-        payload = self.build_payload(messages, tools=kwargs.get("tools"), stream=True)
+        payload = self.build_payload(messages, tools=kwargs.get("tools"), stream=True,
+                                     stop_without_tool_call=kwargs.get("stop_without_tool_call", False))
 
         guard = ScreenTextGuard(skip_think=self.enable_thinking)
         data = None

@@ -377,6 +377,7 @@ class MLXSharedRuntime:
         max_new_tokens: int = 8192,
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
+        stop_without_tool_call: bool = False,
     ) -> dict:
         """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 KAVA_MAX_IMAGES 장까지)를 함께 받는다.
 
@@ -384,7 +385,8 @@ class MLXSharedRuntime:
         """
         check_tools(tools)
         messages, image_paths = build_chat_messages(messages)
-        return self._generate(messages, image_paths, tools, temperature, max_new_tokens, enable_thinking, on_token)
+        return self._generate(messages, image_paths, tools, temperature, max_new_tokens, enable_thinking, on_token,
+                              stop_without_tool_call)
 
     def _generate(
         self,
@@ -395,6 +397,7 @@ class MLXSharedRuntime:
         max_new_tokens: int,
         enable_thinking: bool,
         on_token: Callable[[str], None] | None,
+        stop_without_tool_call: bool = False,
     ) -> dict:
         """이미지 자리가 들어간 메시지로 답변을 생성하고 답변과 추론으로 나눈다."""
         if max_new_tokens <= 0:
@@ -413,8 +416,10 @@ class MLXSharedRuntime:
             on_token=on_token,
             max_text_len=TRAIN_MAX_TEXT_LEN,
             stop_on_loop=True,
+            stop_without_tool_call=stop_without_tool_call,
         )
-        # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length", 반복 고리에서 멈췄으면 "loop" 다
+        # 종료 토큰으로 멈췄으면 "stop", 토큰 한도로 멈췄으면 "length", 반복 고리에서 멈췄으면 "loop" 다.
+        # 도구를 부르지 않는 답으로 정해져 멈췄으면 "no_tool_call" 이다(생각은 끝났으므로 think_closed 는 참이다)
         return split_thinking(out.text, enable_thinking, finished=out.finish_reason == "stop")
 
     # 진단 정보

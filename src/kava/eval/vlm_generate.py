@@ -15,7 +15,7 @@ from kava.vision.siglip2 import Siglip2Config, build_siglip2_processor, siglip2_
 from kava.data.tokenizer import load_klava_tokenizer, marker_token_ids
 from kava.data.vlm import tokenizer_image_token
 from kava.eval.vlm_prompt import (  # noqa: F401 (서빙이 split_thinking 을 여기서 import한다)
-    build_vlm_messages, generation_budget, is_repeating, split_thinking,
+    build_vlm_messages, decided_no_tool_call, generation_budget, is_repeating, split_thinking,
 )
 
 
@@ -29,6 +29,28 @@ class LoopStoppingCriteria(StoppingCriteria):
     def __call__(self, input_ids, scores, **kwargs):
         looped = is_repeating(input_ids[0, self.prompt_len:].tolist())
         return torch.full((input_ids.shape[0],), looped, dtype=torch.bool, device=input_ids.device)
+
+
+class NoToolCallStoppingCriteria(StoppingCriteria):
+    """생각이 끝난 뒤 도구를 부르지 않는 답으로 정해지면(decided_no_tool_call) 생성을 멈춘다. MLX 경로와 같은 규칙이다."""
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+
+    def __call__(self, input_ids, scores, **kwargs):
+        text = self.tokenizer.decode(input_ids[0], skip_special_tokens=True)
+        decided = decided_no_tool_call(text)
+        return torch.full((input_ids.shape[0],), decided, dtype=torch.bool, device=input_ids.device)
+
+
+def stopping_criteria(tokenizer, stop_on_loop: bool, stop_without_tool_call: bool):
+    """서빙이 켠 멈춤 조건들. 하나도 없으면 None."""
+    criteria = []
+    if stop_on_loop:
+        criteria.append(LoopStoppingCriteria())
+    if stop_without_tool_call:
+        criteria.append(NoToolCallStoppingCriteria(tokenizer))
+    return StoppingCriteriaList(criteria) if criteria else None
 
 
 def load_checkpoint_weights(vlm, ckpt_dir: str, meta: dict, marker_ids: list[int] | None = None,
@@ -152,7 +174,7 @@ def generate_from_messages(
     vlm, tokenizer, messages: list[dict], image_paths: list[str], tools: list[dict] | None = None,
     siglip_proc=None, max_new_tokens=128, temperature=0.1, enable_thinking=True,
     device=None, return_finished: bool = False,
-    max_text_len: int | None = None, stop_on_loop: bool = False,
+    max_text_len: int | None = None, stop_on_loop: bool = False, stop_without_tool_call: bool = False,
 ):
     """이미지 자리가 들어간 메시지(build_vlm_messages 나 build_chat_messages 의 결과)로 다음 assistant 응답을 생성한다.
 
@@ -201,7 +223,7 @@ def generate_from_messages(
         top_p=0.95 if temperature > 0 else None,
         eos_token_id=eot,
         pad_token_id=tokenizer.pad_token_id,
-        stopping_criteria=StoppingCriteriaList([LoopStoppingCriteria()]) if stop_on_loop else None,
+        stopping_criteria=stopping_criteria(tokenizer, stop_on_loop, stop_without_tool_call),
     )
     # inputs_embeds 경로의 generate는 새 토큰만 반환한다.
     out = tokenizer.decode(gen[0], skip_special_tokens=True).strip()

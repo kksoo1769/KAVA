@@ -148,6 +148,7 @@ def text(state: TurnGraphState, deps: AgentDependencies) -> dict:
     모델이 도구를 부르면 그 응답을 그대로 쓰고, 도구 결과를 받은 뒤의 응답도 같은 형식으로 만든다.
     도구를 부르지 않으면 그 응답은 버리고 학습 일반 행 형식(GENERAL_SYSTEM, 도구 없음)으로 다시 만든다.
     도구 정의가 붙으면 모델이 일반 질문에도 짧게 답하기 때문이다(답 길이 중앙값 82자 대 699자).
+    버릴 첫 응답을 끝까지 만들지 않도록, 서버가 생각이 끝난 뒤 도구를 부르지 않는 답으로 정해진 순간 멈추게 한다.
     think 를 켠 첫 응답의 도구 판단은 도구가 필요한 문항 110/111, 필요 없는 문항 70/75 로 정확했다.
     """
     messages = state["messages"]
@@ -156,7 +157,7 @@ def text(state: TurnGraphState, deps: AgentDependencies) -> dict:
     if any(isinstance(msg, ToolMessage) for msg in messages_of_question(messages)):
         # 이미 도구 결과를 받았다: 학습 도구 행처럼 같은 형식으로 이어서 답한다
         return {"messages": [stream_model(deps, messages)]}
-    first = stream_model(deps, messages, show=False)
+    first = stream_model(deps, messages, show=False, stop_without_tool_call=True)
     if first.tool_calls or first.content == THINK_OVERFLOW_MESSAGE:
         emit(first.content)  # 도구 호출 앞의 짧은 안내 글이나 생각이 넘친 안내를 화면에 보낸다
         return {"messages": [first]}
@@ -262,13 +263,17 @@ def with_input_images(messages: list, img_paths: list[str]) -> list:
             break
     return out
 
-def stream_model(deps: AgentDependencies, messages: list, tools: list | None = None, show: bool = True) -> AIMessage:
+def stream_model(deps: AgentDependencies, messages: list, tools: list | None = None, show: bool = True,
+                 stop_without_tool_call: bool = False) -> AIMessage:
     """텍스트 모델의 청크를 화면으로 보내고, 도구 호출 정보가 담긴 최종 메시지를 돌려준다.
 
     tools 를 주면 이번 요청에 보낼 도구 묶음을 바꾼다(주지 않으면 텍스트 모델에 묶어 둔 도구를 쓴다. 빈 목록이면 도구 없이 보낸다).
     show 가 거짓이면 청크를 화면에 보내지 않고 최종 메시지만 만든다.
+    stop_without_tool_call 이면 서버가 도구를 부르지 않는 답으로 정해진 순간 생성을 멈춘다(그 답은 끝까지 만든 것이 아니다).
     """
     kwargs = {"tools": tools} if tools is not None else {}
+    if stop_without_tool_call:
+        kwargs["stop_without_tool_call"] = True
 
     # 도구 호출 정보가 유지되도록 문자열이 아닌 청크를 병합한다
     merged = None

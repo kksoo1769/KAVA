@@ -203,3 +203,24 @@ def split_thinking(text: str, enable_thinking: bool, finished: bool = False) -> 
         # 추론이 토큰 한도를 모두 쓴 경우
         return {"response": "", "reasoning": reasoning.strip(), "think_closed": False}
     return {"response": answer.strip(), "reasoning": reasoning.strip(), "think_closed": True}
+
+
+# 생각이 끝난 뒤 이만큼 글을 쓰는 동안 <tool_call> 이 나오지 않으면 도구를 부르지 않는 답으로 본다.
+# 학습 데이터의 텍스트 도구 호출 응답은 98%가 생각 바로 뒤에 <tool_call> 을 쓰고(마지막 SFT 패치 3,094 대 71),
+# 앞에 안내 글("변환 결과를 계산하겠습니다.")을 쓰는 경우도 63자 이하라서 조금 넉넉하게 잡는다
+TOOL_DECISION_CHARS = 80
+
+
+def decided_no_tool_call(text: str) -> bool:
+    """생성 중인 글(생각 포함)을 보고, 도구를 부르지 않는 답이라는 것이 정해졌는지 판단한다.
+
+    생각이 끝나지 않았으면 아직 모른다(False). 생각이 끝난 뒤 TOOL_DECISION_CHARS 자 안에 <tool_call> 이 나오면
+    도구를 부르는 응답이고(False), 나오지 않으면 도구를 부르지 않는 답이다(True).
+    """
+    _, sep, after = text.partition("</think>")
+    if not sep:
+        return False
+    after = after.lstrip()
+    if "<tool_call>" in after[:TOOL_DECISION_CHARS + len("<tool_call>")]:
+        return False
+    return len(after) >= TOOL_DECISION_CHARS

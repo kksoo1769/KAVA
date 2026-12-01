@@ -136,6 +136,7 @@ class SharedRuntime:
         temperature: float = .1, max_new_tokens: int = 8192,
         enable_thinking: bool = False,
         on_token: Callable[[str], None] | None = None,
+        stop_without_tool_call: bool = False,
     ) -> dict:
         """메시지 목록 요청을 처리. 도구 호출과 결과, 이미지(입력 이미지와 확대본 합계 3장까지)를 함께 받는다.
 
@@ -150,6 +151,7 @@ class SharedRuntime:
             max_new_tokens=max_new_tokens, temperature=temperature,
             device=self.device, enable_thinking=enable_thinking,
             return_finished=True, max_text_len=TRAIN_MAX_TEXT_LEN, stop_on_loop=True,
+            stop_without_tool_call=stop_without_tool_call,
         )
         return split_thinking(text, enable_thinking, finished=finished)
 

@@ -21,6 +21,9 @@ class ChatRequest(BaseModel):
     enable_thinking: bool = True
     # True이면 응답을 SSE로 전달한다
     stream: bool = False
+    # True이면 생각이 끝난 뒤 도구를 부르지 않는 답으로 정해진 순간 생성을 멈춘다(kava.eval.vlm_prompt.decided_no_tool_call).
+    # 에이전트가 텍스트 질문의 첫 응답에서 도구를 부르는지만 볼 때 쓴다. 멈춘 답은 끝까지 만든 것이 아니다
+    stop_without_tool_call: bool = False
 
 class ChatResponse(BaseModel):
     response: str

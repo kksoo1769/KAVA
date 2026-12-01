@@ -17,7 +17,9 @@ from mlx.utils import tree_flatten
 from kava.ckpt import load_meta
 from kava.data.tokenizer import KLAVA_CHAT_TEMPLATE
 # torch 없이 import되는 공유 메시지 규칙(torch 평가 경로와 같다)
-from kava.eval.vlm_prompt import IMAGE_PLACEHOLDER, build_vlm_messages, generation_budget, is_repeating
+from kava.eval.vlm_prompt import (
+    IMAGE_PLACEHOLDER, build_vlm_messages, decided_no_tool_call, generation_budget, is_repeating,
+)
 from .preprocess import preprocess_image
 from .vision import (
     Siglip2VisionConfig,
@@ -396,12 +398,15 @@ class KlavaMLXVLM:
         extra_generate_kwargs: Optional[dict] = None,
         max_text_len: Optional[int] = None,
         stop_on_loop: bool = False,
+        stop_without_tool_call: bool = False,
     ) -> GenerationOutput:
         """이미지 자리가 들어간 메시지(build_vlm_messages 나 build_chat_messages 의 결과)로 답변을 생성하고
         구간별 시간을 반환. image_paths 는 이미지 자리가 나오는 순서이며, 비어 있으면 텍스트만 있는 대화다.
 
         서빙은 max_text_len(학습 길이)과 stop_on_loop(반복 고리에서 멈춤)를 켠다. 평가는 기본값(끔)으로 부른다.
         반복 고리에서 멈추면 finish_reason 은 "loop" 다.
+        stop_without_tool_call 이면 생각이 끝난 뒤 도구를 부르지 않는 답으로 정해진 순간 멈춘다(decided_no_tool_call).
+        이때 finish_reason 은 "no_tool_call" 이다. 에이전트가 텍스트 질문의 첫 응답에서 도구를 부르는지만 볼 때 쓴다.
         """
         from mlx_lm import stream_generate # noqa: PLC0415
 
@@ -469,6 +474,8 @@ class KlavaMLXVLM:
         ttft: Optional[float] = None
         last_resp = None
         looped = False
+        no_tool_call = False
+        streamed = "" # stop_without_tool_call 판단에 쓰는 지금까지의 글
 
         if on_generation_start is not None:
             on_generation_start(n_prompt)
@@ -488,6 +495,11 @@ class KlavaMLXVLM:
             if stop_on_loop and is_repeating(token_ids):
                 looped = True # 같은 조각을 되풀이하면 한도까지 가지 않고 멈춘다
                 break
+            if stop_without_tool_call:
+                streamed += resp.text
+                if decided_no_tool_call(streamed):
+                    no_tool_call = True # 버릴 답이므로 끝까지 만들지 않는다
+                    break
         _sync()
         t_generate = time.perf_counter() - t_gen0
         if on_generation_end is not None:
@@ -513,7 +525,7 @@ class KlavaMLXVLM:
             t_merge_s=t_merge,
             t_generate_s=t_generate,
             ttft_s=ttft,
-            finish_reason="loop" if looped else getattr(last_resp, "finish_reason", None),
+            finish_reason="loop" if looped else "no_tool_call" if no_tool_call else getattr(last_resp, "finish_reason", None),
             reported_generation_tokens=int(getattr(last_resp, "generation_tokens", -1))
             if last_resp is not None else -1,
             spatial_shapes=(nh, nw),

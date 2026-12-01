@@ -76,6 +76,7 @@ def to_chat_payload(body: ChatRequest) -> dict:
         "temperature": body.temperature,
         "max_new_tokens": body.max_new_tokens,
         "enable_thinking": body.enable_thinking,
+        "stop_without_tool_call": body.stop_without_tool_call,
     }
 
 def sse(event: str, data: dict) -> str:
