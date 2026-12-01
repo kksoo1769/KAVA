@@ -5,7 +5,7 @@
 | 대상 | 라이선스 |
 |---|---|
 | 이 저장소의 코드 | Apache-2.0 ([LICENSE](../LICENSE)) |
-| KLaVA-1 가중치 ([`EXAONE-KLaVA-1.8B`](https://huggingface.co/PangS00oo/EXAONE-KLaVA-1.8B)), KLaVA-2 가중치 (미공개, 공개할 때의 이름 `EXAONE-KLaVA-2`) | EXAONE AI Model License Agreement 1.2 - NC ([LICENSE.EXAONE](../LICENSE.EXAONE)) |
+| KLaVA-1 가중치 ([`EXAONE-KLaVA-1.8B`](https://huggingface.co/PangS00oo/EXAONE-KLaVA-1.8B)), KLaVA-2 가중치 ([`EXAONE-KLaVA-2`](https://huggingface.co/PangS00oo/EXAONE-KLaVA-2)) | EXAONE AI Model License Agreement 1.2 - NC ([LICENSE.EXAONE](../LICENSE.EXAONE)) |
 | [EXAONE-4.0-1.2B](https://huggingface.co/LGAI-EXAONE/EXAONE-4.0-1.2B) (LG AI Research) | EXAONE AI Model License Agreement 1.2 - NC |
 | [SigLIP2-so400m-patch16-naflex](https://huggingface.co/google/siglip2-so400m-patch16-naflex) (Google) | Apache-2.0 |
 | `src/kava/data/klava_chat_template.jinja` | EXAONE-4.0-1.2B의 채팅 템플릿을 바탕으로 고친 파일. 원본의 조건은 EXAONE AI Model License Agreement 1.2 - NC |
